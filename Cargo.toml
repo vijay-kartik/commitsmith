@@ -1,0 +1,31 @@
+[package]
+name = "commitsmith"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Generate commit messages for your uncommitted changes with the Claude Code or Codex CLI"
+repository = "https://github.com/vijay-kartik/commitsmith"
+readme = "README.md"
+keywords = ["git", "commit", "cli", "claude", "codex"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "smith"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+wait-timeout = "0.2"
+which = "8"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
