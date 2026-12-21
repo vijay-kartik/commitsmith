@@ -61,10 +61,10 @@
 
   /* demo */
   .demo { padding: 40px 0 30px; }
-  .window { max-width: 1000px; margin: 0 auto; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #272822; box-shadow: 0 40px 100px -30px rgba(0,0,0,.8), 0 0 0 1px rgba(255,255,255,.02); }
-  .titlebar { display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: #1d1f1a; border-bottom: 1px solid #33352e; }
+  .window { max-width: 1000px; margin: 0 auto; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #181a21; box-shadow: 0 40px 100px -30px rgba(0,0,0,.8), 0 0 0 1px rgba(255,255,255,.02); }
+  .titlebar { display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: #2c2f3a; border-bottom: 1px solid #2c2f3a; }
   .titlebar i { width: 12px; height: 12px; border-radius: 50%; display: block; }
-  .titlebar span { flex: 1; text-align: center; margin-right: 52px; font: 13px var(--mono); color: #8d8f86; }
+  .titlebar span { flex: 1; text-align: center; margin-right: 52px; font: 13px var(--mono); color: #aaafbe; }
   .window img { display: block; width: 100%; height: auto; }
   .caption { text-align: center; font-size: 14px; color: var(--faint); margin-top: 14px; }
 
@@ -222,6 +222,18 @@
   </div>
 </section>
 
+<section id="pr">
+  <div class="wrap">
+    <div class="kicker">Pull requests</div>
+    <h2>Describes the whole branch, too.</h2>
+    <p class="sub"><code>smith pr</code> turns the commits on your branch into a title and description, following your repository's pull request template. Review it the same way, then create the pull request with the GitHub CLI.</p>
+    <div class="window">
+      <div class="titlebar"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i><span>~/code/shop</span></div>
+      <img src="smith-pr.png" width="1656" height="875" loading="lazy" alt="smith pr in a terminal: a draft pull request title and description in color, and a menu to create the pull request, give feedback, edit, regenerate, print or quit.">
+    </div>
+  </div>
+</section>
+
 <section id="install">
   <div class="wrap">
     <div class="kicker">Get started</div>
@@ -239,6 +251,7 @@ scoop install commitsmith</pre></div>
 <span class="p">$ </span>smith             <span class="c"># write a message, review it, commit</span>
 <span class="p">$ </span>smith --dry-run   <span class="c"># only print the message</span>
 <span class="p">$ </span>smith --yes       <span class="c"># commit the first draft without asking</span>
+<span class="p">$ </span>smith pr          <span class="c"># write a pull request title and description</span>
 <span class="p">$ </span>smith config      <span class="c"># show the settings in effect and where they come from</span></pre>
   </div>
 </section>
