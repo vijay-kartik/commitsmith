@@ -4,35 +4,55 @@
 [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex) CLI to write a
 commit message, lets you revise it, and commits.
 
-Status: early development. See the milestones below.
+Status: feature-complete for 0.1.0, not released yet. See the milestones below.
 
-## Install (prebuilt binary)
+## Install
 
-Each [release](https://github.com/vijay-kartik/commitsmith/releases) has a standalone `smith`
-binary for:
+You need `git` and at least one of `claude` or `codex` on your PATH, logged in. Then:
+
+**Linux and macOS**
+
+```
+curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh
+```
+
+**Windows (PowerShell)**
+
+```
+irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex
+```
+
+The scripts download the right binary from the latest
+[release](https://github.com/vijay-kartik/commitsmith/releases), check its SHA-256, and put it
+in `~/.local/bin` (Linux, macOS) or `%LOCALAPPDATA%\Programs\smith` (Windows, added to your
+PATH). Set `SMITH_VERSION` to pick a version and `SMITH_INSTALL_DIR` to pick the folder. They
+need the repository to be public.
+
+**By hand**: each release has a standalone binary, with a `.sha256` next to it:
 
 | Platform | File |
 |---|---|
+| Linux, x86_64 (static) | `smith-<version>-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM64 (static) | `smith-<version>-aarch64-unknown-linux-musl.tar.gz` |
 | macOS, Apple Silicon | `smith-<version>-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel | `smith-<version>-x86_64-apple-darwin.tar.gz` |
 | Windows, x64 | `smith-<version>-x86_64-pc-windows-msvc.zip` |
 
-Unpack it and put `smith` (or `smith.exe`) somewhere on your PATH. Each file has a `.sha256`
-next to it. The macOS binaries are not signed yet, so the first run may need
-`xattr -d com.apple.quarantine ./smith`.
+Unpack it and put `smith` (or `smith.exe`) on your PATH. The macOS binaries are not signed yet,
+so a browser-downloaded one may need `xattr -d com.apple.quarantine ./smith` before its first
+run (the install script doesn't).
 
-To publish a release, set `version` in `Cargo.toml`, merge, then push a matching tag
-(`git tag v0.2.0 && git push origin v0.2.0`). The Release workflow builds the binaries and
-attaches them to a GitHub Release for that tag.
+**From source**: `cargo install --git https://github.com/vijay-kartik/commitsmith` (or
+`cargo install commitsmith` once it is published to crates.io).
 
-## Install (from source)
+## Releasing
 
-```
-cargo install --git https://github.com/vijay-kartik/commitsmith
-```
-
-This installs one binary, `smith`. You also need `git` and at least one of `claude` or `codex`
-on your PATH, logged in.
+1. Set `version` in `Cargo.toml` and move the `Unreleased` notes in `CHANGELOG.md` under it.
+2. Merge to `main`, then push a matching tag: `git tag v0.1.0 && git push origin v0.1.0`.
+3. The Release workflow checks the tag matches `Cargo.toml`, builds the five binaries, smoke
+   tests each, and publishes a GitHub Release with the archives, checksums and install scripts.
+4. Optionally, `cargo publish` to put the crate on crates.io (the name `commitsmith` is free as
+   of 2026-12-21).
 
 ## Usage
 
@@ -148,7 +168,7 @@ or set `secret_check = false` to skip it. It's a seatbelt, not a full secret sca
 | M3 | Review loop, editor, commit | done |
 | M4 | Codex adapter and auto-detection | done |
 | M5 | Config file, `--json`, secret check, polish | done |
-| M6 | Release packaging | |
+| M6 | Release packaging | ready; done when the v0.1.0 tag is pushed |
 
 ## License
 

@@ -7,6 +7,9 @@ description = "Generate commit messages for your uncommitted changes with the Cl
 license = "MIT"
 repository = "https://github.com/vijay-kartik/commitsmith"
 readme = "README.md"
+homepage = "https://github.com/vijay-kartik/commitsmith"
+# What goes into the crates.io package.
+include = ["src/**/*.rs", "tests/fixtures/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "CHANGELOG.md"]
 keywords = ["git", "commit", "cli", "claude", "codex"]
 categories = ["command-line-utilities", "development-tools"]
 

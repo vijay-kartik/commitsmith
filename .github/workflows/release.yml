@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a version tag (for example `v0.2.0`) builds standalone `smith` binaries for macOS and
-# Windows and publishes them as assets of a GitHub Release for that tag.
+# Pushing a version tag (for example `v0.2.0`) builds standalone `smith` binaries for Linux
+# (static musl), macOS and Windows and publishes them, with the install scripts, as assets of a
+# GitHub Release for that tag.
 #
 # Running the workflow by hand (Actions > Release > Run workflow), or a pull request that edits
 # this file, builds the same binaries and keeps them as workflow artifacts, without a release.
@@ -47,6 +48,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
           - target: aarch64-apple-darwin
             os: macos-latest
             archive: tar.gz
@@ -71,6 +78,8 @@ jobs:
           # Link the C runtime statically on Windows so the .exe needs no VC++ redistributable.
           RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # musl targets are self-contained; rust-lld links the ARM build on the x86 runner.
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package
@@ -100,13 +109,21 @@ jobs:
           fi
           echo "asset=dist/$asset" >> "$GITHUB_OUTPUT"
 
+      - name: Install qemu for the ARM Linux smoke test
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: sudo apt-get update -q && sudo apt-get install -y -q qemu-user-static
+
       - name: Smoke test
-        # The Intel build runs on the Apple Silicon runner through Rosetta.
+        # The Intel macOS build runs on the Apple Silicon runner through Rosetta, and the ARM
+        # Linux build through qemu.
         shell: bash
         run: |
           bin="target/${{ matrix.target }}/release/smith"
           if [[ "${{ matrix.target }}" == *windows* ]]; then bin="$bin.exe"; fi
-          "$bin" --version
+          run=""
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then run="qemu-aarch64-static"; fi
+          $run "$bin" --version
+          $run "$bin" --help > /dev/null
 
       - uses: actions/upload-artifact@v4
         with:
@@ -124,10 +141,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Add the install scripts
+        run: cp install/install.sh install/install.ps1 dist/
       - name: Create release and upload assets
         env:
           GH_TOKEN: ${{ github.token }}
