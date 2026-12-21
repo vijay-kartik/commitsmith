@@ -111,7 +111,7 @@ jobs:
 
       - name: Install qemu for the ARM Linux smoke test
         if: matrix.target == 'aarch64-unknown-linux-musl'
-        run: sudo apt-get update -q && sudo apt-get install -y -q qemu-user-static
+        run: sudo apt-get update -q && sudo apt-get install -y -q qemu-user
 
       - name: Smoke test
         # The Intel macOS build runs on the Apple Silicon runner through Rosetta, and the ARM
@@ -121,7 +121,7 @@ jobs:
           bin="target/${{ matrix.target }}/release/smith"
           if [[ "${{ matrix.target }}" == *windows* ]]; then bin="$bin.exe"; fi
           run=""
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then run="qemu-aarch64-static"; fi
+          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then run="qemu-aarch64"; fi
           $run "$bin" --version
           $run "$bin" --help > /dev/null
 
