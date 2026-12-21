@@ -218,7 +218,7 @@ mod tests {
             repo_root: Path::new("."),
             system: prompt::SYSTEM,
             prompt: "p\nq".into(),
-            schema: message::schema(),
+            schema: message::schema(false),
             model: Some("sonnet"),
             timeout: super::super::DEFAULT_TIMEOUT,
             verbose: false,
@@ -230,7 +230,7 @@ mod tests {
         assert!(a.iter().all(|s| !s.contains('\n')));
         let i = a.iter().position(|s| s == "--json-schema").unwrap();
         let schema: Value = serde_json::from_str(&a[i + 1]).unwrap();
-        assert_eq!(schema, message::schema());
+        assert_eq!(schema, message::schema(false));
         let t = a.iter().position(|s| s == "--tools").unwrap();
         assert_eq!(a[t + 1], "");
         assert!(a[t + 2].starts_with("--"));

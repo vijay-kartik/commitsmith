@@ -3,8 +3,9 @@ use std::process::ExitCode as StdExitCode;
 use std::time::Duration;
 
 use clap::Parser;
-use commitsmith::cli::{Cli, Command, GenerateArgs, PrArgs};
+use commitsmith::cli::{Cli, Command, GenerateArgs, PrArgs, Style};
 use commitsmith::config::{Config, Layers};
+use commitsmith::convention::{Convention, HISTORY};
 use commitsmith::doctor;
 use commitsmith::error::{Error, ExitCode};
 use commitsmith::git::commit::Committed;
@@ -88,10 +89,13 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
         },
     )?;
 
+    let (convention, recent) = learn_convention(&repo, &config)?;
+
     // Status goes to stderr; stdout is kept for the message itself.
     let paint = Paint::stderr();
     eprintln!("{}Repo: {}", paint.check(), paint.repo(&repo));
     eprintln!("{}Changes: {}", paint.check(), paint.summary(&changes));
+    show_convention(&convention, &config);
     if args.verbose {
         eprint!("\n{}", changes.overview());
         if changes.truncated {
@@ -113,19 +117,18 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
     if config.secret_check.value {
         check_secrets(&changes, provider.name(), interactive)?;
     }
-    let recent = repo.recent_subjects(5)?;
-    let style = config.style.value;
     let ctx = DraftContext {
         args,
         config: &config,
         repo: &repo,
         changes: &changes,
+        convention: &convention,
         recent: &recent,
         provider: provider.as_ref(),
     };
 
     let first = ctx.draft(&[], &format!("Asking {}…", provider.name()))?;
-    let text = first.render(style);
+    let text = first.render(&convention);
 
     if args.dry_run {
         print_result(args, provider.name(), &text, Some(&first), None);
@@ -156,7 +159,7 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
         changes.needs_staging && !args.all,
         |history| {
             let status = format!("Revising with {}…", provider.name());
-            Ok(ctx.draft(history, &status)?.render(style))
+            Ok(ctx.draft(history, &status)?.render(&convention))
         },
     )?;
     match outcome {
@@ -200,6 +203,7 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
         },
     )?;
     let template = pr::find_template(&repo.root);
+    let (convention, _) = learn_convention(&repo, &config)?;
 
     let paint = Paint::stderr();
     eprintln!("{}Repo: {}", paint.check(), paint.repo(&repo));
@@ -211,6 +215,7 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
         if n == 1 { "" } else { "s" },
         paint.summary(&changes)
     );
+    show_convention(&convention, &config);
     if git::branch::has_uncommitted(&repo)? {
         eprintln!(
             "{}Uncommitted changes are not part of the pull request.",
@@ -253,7 +258,7 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
             base: &base.name,
             commits: &commits,
             changes: &changes,
-            style: config.style.value,
+            convention: &convention,
             hint: args.hint.as_deref(),
             language: &config.language.value,
             template: template.as_ref().map(|(_, t)| t.as_str()),
@@ -382,6 +387,7 @@ struct DraftContext<'a> {
     config: &'a Config,
     repo: &'a Repo,
     changes: &'a Changes,
+    convention: &'a Convention,
     recent: &'a [String],
     provider: &'a dyn Provider,
 }
@@ -395,7 +401,7 @@ impl DraftContext<'_> {
             repo: self.repo,
             changes: self.changes,
             recent_subjects: self.recent,
-            style: config.style.value,
+            convention: self.convention,
             hint: self.args.hint.as_deref(),
             language: &config.language.value,
             instructions: config.instructions.value.as_deref(),
@@ -409,7 +415,7 @@ impl DraftContext<'_> {
                 repo_root: &self.repo.root,
                 system: prompt::SYSTEM,
                 prompt,
-                schema: message::schema(),
+                schema: message::schema(self.convention.issue.is_some()),
                 model: config.model.value.as_deref(),
                 timeout: Duration::from_secs(config.timeout_secs.value),
                 verbose: self.args.verbose,
@@ -422,7 +428,29 @@ impl DraftContext<'_> {
                 eprintln!("{d}");
             }
         }
-        Ok(generated.message)
+        let mut message = generated.message;
+        let sources: Vec<&str> = [self.repo.branch.as_deref(), self.args.hint.as_deref()]
+            .into_iter()
+            .flatten()
+            .chain(revisions.iter().map(|r| r.feedback.as_str()))
+            .collect();
+        message.check_issue(self.convention.issue.as_ref(), &sources);
+        Ok(message)
+    }
+}
+
+/// The conventions of the recent commits, and their subjects.
+fn learn_convention(repo: &Repo, config: &Config) -> Result<(Convention, Vec<String>), Error> {
+    let history = repo.recent_commits(HISTORY)?;
+    let convention = Convention::learn(&history, config.style.value);
+    Ok((convention, history.into_iter().map(|c| c.subject).collect()))
+}
+
+/// Say which style was learned, unless the user chose one or there was nothing to learn from.
+fn show_convention(convention: &Convention, config: &Config) {
+    if config.style.value == Style::Auto && convention.commits > 0 {
+        let paint = Paint::stderr();
+        eprintln!("{}Style: {}", paint.check(), convention.describe());
     }
 }
 

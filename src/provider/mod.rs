@@ -234,7 +234,7 @@ mod tests {
             repo_root: Path::new("."),
             system: prompt::SYSTEM,
             prompt: "PROMPT".into(),
-            schema: message::schema(),
+            schema: message::schema(false),
             model: None,
             timeout: DEFAULT_TIMEOUT,
             verbose: false,

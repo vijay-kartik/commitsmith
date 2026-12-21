@@ -898,3 +898,139 @@ fn pr_yes_creates_it_with_gh() {
     // The body file is removed once gh succeeds.
     assert!(!repo.path().join(".git/COMMITSMITH_PR.md").exists());
 }
+
+/// A repo on `branch` with these commits (oldest first) and one unstaged change.
+fn repo_with_history(branch: &str, commits: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "-b", branch]);
+    for message in commits {
+        git(
+            dir.path(),
+            &["commit", "-q", "--allow-empty", "-m", message],
+        );
+    }
+    std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    dir
+}
+
+/// Put `issue` into the fake claude's answer.
+fn answer_with_issue(bin: &Path, issue: &str) {
+    let path = bin.join("reply.json");
+    let reply = std::fs::read_to_string(&path).unwrap();
+    let marker = "\"breaking_change\":null";
+    assert!(reply.contains(marker));
+    std::fs::write(
+        path,
+        reply.replace(marker, &format!("{marker},\"issue\":\"{issue}\"")),
+    )
+    .unwrap();
+}
+
+#[test]
+fn matches_a_plain_past_tense_history_with_tickets() {
+    let repo = repo_with_history(
+        "feature/shop-42-cart",
+        &[
+            "SHOP-1: Added the header",
+            "SHOP-2: Fixed the footer",
+            "SHOP-3: Removed the banner",
+        ],
+    );
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+    answer_with_issue(bin.path(), "SHOP-42");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            "SHOP-42: Persist cart contents across sessions\n",
+        ))
+        .stderr(predicate::str::contains(
+            "Style: plain sentences, past tense (\"added\"), issues as `ABC-123:` (from the last 3 commits)",
+        ));
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    assert!(args.contains("issue"), "schema: {args}");
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("past tense"), "{prompt}");
+        assert!(prompt.contains("- SHOP-3: Removed the banner"), "{prompt}");
+    }
+
+    // A ticket the user didn't mention, copied from an old commit, is left out.
+    answer_with_issue(bin.path(), "SHOP-3");
+    let reply = std::fs::read_to_string(bin.path().join("reply.json")).unwrap();
+    std::fs::write(
+        bin.path().join("reply.json"),
+        reply.replace(",\"issue\":\"SHOP-42\"", ""),
+    )
+    .unwrap();
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("Persist cart contents"));
+}
+
+#[test]
+fn an_explicit_style_beats_the_history() {
+    let repo = repo_with_history("main", &["Added a", "Fixed b", "Removed c"]);
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "--style", "conventional"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            "feat(cart): persist cart contents",
+        ))
+        .stderr(predicate::str::contains("Style:").not());
+}
+
+#[test]
+fn matches_area_prefixes_and_issue_footers() {
+    let repo = repo_with_history(
+        "fix/77",
+        &[
+            "ui: add a menu\n\nFixes #1",
+            "api: remove the cache\n\nFixes #2",
+            "ui: handle resize\n\nFixes #3",
+        ],
+    );
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+    answer_with_issue(bin.path(), "#77");
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--yes", "--all"])
+        .assert()
+        .success();
+    let message = git_output(repo.path(), &["log", "-1", "--format=%B"]);
+    assert!(
+        message.starts_with("cart: persist cart contents across sessions\n"),
+        "{message}"
+    );
+    assert!(message.trim_end().ends_with("\n\nFixes #77"), "{message}");
+}
+
+#[test]
+fn pr_title_rules_follow_the_history() {
+    let repo = repo_with_history("main", &["Added a", "Fixed b", "Removed c"]);
+    git(repo.path(), &["checkout", "-q", "-b", "cart"]);
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "Added d"]);
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "pr-success.json");
+    smith_with_bin(bin.path(), repo.path())
+        .args(["pr", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Style: plain sentences"));
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("past tense"), "{prompt}");
+        assert!(!prompt.contains("Conventional Commits header"), "{prompt}");
+    }
+}

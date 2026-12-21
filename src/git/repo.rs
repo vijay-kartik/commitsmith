@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::{bytes_to_path, failed, run, run_raw, trim_newline};
+use crate::convention::PastCommit;
 use crate::error::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,19 +117,27 @@ impl Repo {
         }
     }
 
-    /// Subjects of the last `n` commits, newest first, so the model can match the repo's style.
-    pub fn recent_subjects(&self, n: usize) -> Result<Vec<String>, Error> {
+    /// The last `n` commits whose messages show how people write them here, newest first:
+    /// merges, reverts, fixups and commits by bots are skipped.
+    pub fn recent_commits(&self, n: usize) -> Result<Vec<PastCommit>, Error> {
         if !self.has_commits || n == 0 {
             return Ok(Vec::new());
         }
+        // Read more than `n`, because some are skipped.
+        let count = format!("-{}", n * 4);
         let out = run(
             &self.root,
-            ["log", "--no-color", &format!("-{n}"), "--format=%s"],
+            [
+                "log",
+                "--no-merges",
+                "--no-color",
+                "--no-show-signature",
+                count.as_str(),
+                "--format=%an%x00%cn%x00%s%x00%b%x1e",
+            ],
         )?;
-        Ok(String::from_utf8_lossy(&out)
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
+        Ok(parse_commits(&String::from_utf8_lossy(&out))
+            .take(n)
             .collect())
     }
 
@@ -140,5 +149,44 @@ impl Repo {
             (None, _) => "detached HEAD".to_string(),
         };
         format!("{} ({branch})", self.root.display())
+    }
+}
+
+fn parse_commits(out: &str) -> impl Iterator<Item = PastCommit> {
+    out.split('\u{1e}').filter_map(|record| {
+        let mut parts = record.trim_start_matches(['\n', '\r']).splitn(4, '\0');
+        let author = parts.next()?;
+        let committer = parts.next()?;
+        let subject = parts.next()?.trim();
+        let written_by_hand = !author.ends_with("[bot]")
+            && !["Revert \"", "fixup! ", "squash! ", "amend! "]
+                .iter()
+                .any(|p| subject.starts_with(p));
+        (written_by_hand && !subject.is_empty()).then(|| PastCommit {
+            subject: subject.to_string(),
+            body: parts.next().unwrap_or_default().trim().to_string(),
+            by_github: committer == "GitHub",
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_commits_that_say_nothing_about_style() {
+        let out = "A\0GitHub\0Add x (#1)\0Why.\n\x1e\n\
+                   dependabot[bot]\0GitHub\0Bump y\0\x1e\n\
+                   A\0A\0Revert \"Add x\"\0\x1e\n\
+                   A\0A\0fixup! Add x\0\x1e\n\
+                   A\0A\0\0\x1e\n\
+                   A\0A\0Fix z\0\x1e\n";
+        let commits: Vec<PastCommit> = parse_commits(out).collect();
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].body, "Why.");
+        assert!(commits[0].by_github);
+        assert_eq!(commits[1].subject, "Fix z");
+        assert!(!commits[1].by_github);
     }
 }
