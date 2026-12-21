@@ -57,6 +57,10 @@ pub struct GenerateArgs {
     #[arg(long)]
     pub json: bool,
 
+    /// Run even when a merge, rebase, cherry-pick or revert is in progress.
+    #[arg(long)]
+    pub force: bool,
+
     /// Run as if started in PATH.
     #[arg(short = 'C', value_name = "PATH")]
     pub directory: Option<PathBuf>,
