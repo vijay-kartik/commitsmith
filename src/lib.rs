@@ -4,4 +4,5 @@
 pub mod cli;
 pub mod doctor;
 pub mod error;
+pub mod git;
 pub mod process;

@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::git::Operation;
+
 /// Process exit codes, as listed in the design doc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitCode {
@@ -24,6 +26,18 @@ pub enum Error {
     #[error("{0}")]
     NotImplemented(&'static str),
     #[error("{0}")]
+    Usage(String),
+    #[error("{0}")]
+    NotARepo(String),
+    #[error("{0}")]
+    NothingToCommit(String),
+    #[error(
+        "a {0} is in progress; finish it with git (git writes its own message), or pass --force"
+    )]
+    OperationInProgress(Operation),
+    #[error("{0}")]
+    Git(String),
+    #[error("{0}")]
     ProviderUnavailable(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
@@ -32,7 +46,11 @@ pub enum Error {
 impl Error {
     pub fn exit_code(&self) -> ExitCode {
         match self {
-            Error::NotImplemented(_) | Error::Other(_) => ExitCode::Failure,
+            Error::NotImplemented(_) | Error::Git(_) | Error::Other(_) => ExitCode::Failure,
+            Error::Usage(_) => ExitCode::Usage,
+            Error::NotARepo(_) | Error::NothingToCommit(_) | Error::OperationInProgress(_) => {
+                ExitCode::NothingToDo
+            }
             Error::ProviderUnavailable(_) => ExitCode::ProviderUnavailable,
         }
     }
