@@ -180,8 +180,12 @@ pub enum Scope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Style {
+    /// `type(scope): subject`
     Conventional,
+    /// Only a subject and a body.
     Plain,
+    /// Match the repository's last 20 commits.
+    Repo,
 }
 
 #[cfg(test)]

@@ -23,9 +23,9 @@ repeatable.</sub>
   if nothing is), and leaves lock files, binaries and minified files out of the prompt.
 - **You stay in charge.** Commit, give feedback ("mention the expiry, shorter body"), edit in your
   editor, or ask for another draft. Nothing is committed until you say so.
-- **Messages that fit your history.** Conventional Commits by default (`feat(cart): ...`), or plain
-  subject and body. The model answers in checked JSON, so subjects stay one line under 72
-  characters.
+- **Messages that fit your history.** Conventional Commits by default (`feat(cart): ...`), plain
+  subject and body, or `--style repo` to match the repository's last 20 commits. The model answers
+  in checked JSON, so subjects stay one line under 72 characters.
 - **Careful with your code.** A secret check runs before any diff leaves your machine, Claude runs
   with no tools, and Codex runs in a read-only sandbox.
 - **Scriptable.** `--yes`, `--dry-run` and `--json` for hooks and scripts.
@@ -142,8 +142,7 @@ the message and the new commit's hash as JSON.
 
 ## How the message is written
 
-`smith` sends a prompt (instructions, branch, the last 5 commit subjects, the file list and the
-diff) on stdin to one of two CLIs:
+`smith` sends a prompt (instructions, branch, the file list and the diff) on stdin to one of two CLIs:
 
 - **Claude Code**: `claude -p --output-format json --json-schema ...`, with no tools, no MCP
   servers and no saved session.
@@ -159,9 +158,34 @@ repeated `type(scope):` prefix and long body lines are fixed automatically. An a
 doesn't fit is sent back once with the problem, then `smith` gives up with exit code 5.
 
 `--style conventional` (the default) renders `type(scope)!: subject`, the body, and a
-`BREAKING CHANGE:` footer. `--style plain` renders only the subject and body. `--hint` adds your
-own context, `--model` is passed to the provider, and `--json` prints the message and its fields as
-JSON.
+`BREAKING CHANGE:` footer. `--style plain` renders only the subject and body. `--style repo` matches
+the repository's own commits (see below). `--hint` adds your own context, `--model` is passed to the
+provider, and `--json` prints the message and its fields as JSON.
+
+### Matching the repository's style
+
+With `--style repo`, `smith` learns the style from the last 20 commits on the current branch and says
+what it found. Those commits' subjects are then part of the prompt. Put `style = "repo"` in the config
+to have it always on; with the other styles the history isn't read.
+
+```
+Style: Conventional Commits with scopes, imperative ("add"), issues as `Refs: #123` (from the last 20 commits)
+```
+
+| It looks at | And matches |
+|---|---|
+| The first line | `type(scope): subject`, `area: subject` or a plain sentence, and capital or lowercase |
+| Scopes | Whether commits have them, and the names already in use |
+| Tense | "add", "added", "adds" or "adding" |
+| Issue references | Where they go and how they look: `[ABC-12] ...`, `feat(ABC-12): ...`, `... (#12)`, `Fixes #12` |
+| Bodies | Left out when hardly any commit has one |
+
+An issue number is only added when your branch name (`fix/123-login`), `--hint` or feedback mentions
+it. Merges, reverts, fixups and commits by bots are skipped, newer commits count more than older
+ones, and the pull request numbers GitHub adds to squash merges aren't taken for issues. With fewer
+than 3 commits to learn from, `smith` writes Conventional Commits.
+
+Use `instructions` in the config for rules the history doesn't show.
 
 Your diff is sent to Anthropic or OpenAI through your own `claude` or `codex` login; `smith`
 never sees an API key.
@@ -175,7 +199,7 @@ and body since then, the file list and the branch's diff. Uncommitted changes ar
 
 ![smith pr shows a draft title and description, and a menu to create the pull request](docs/smith-pr.png)
 
-The title follows `--style` (`feat(cart): ...` by default, or a plain sentence) and is at most 72
+The title follows `--style` and is at most 72
 characters. The body is GitHub Markdown: a short summary and a `## Changes` list. If the
 repository has a pull request template (`.github/pull_request_template.md` and the other places
 GitHub looks), the body fills in its headings instead, with `TODO` where the commits can't tell.
@@ -208,7 +232,7 @@ path. `smith config` prints every setting and where it came from.
 ```toml
 provider = "auto"          # claude | codex | auto
 model = ""                 # passed to the provider when set
-style = "conventional"     # conventional | plain
+style = "conventional"     # conventional | plain | repo
 scope = "auto"             # staged | all | auto
 language = "en"            # language for the subject and body
 timeout_secs = 120         # how long the provider may take

@@ -126,7 +126,7 @@ fn unborn_branch_and_detached_head() {
     let repo = f.repo();
     assert!(!repo.has_commits);
     assert_eq!(repo.branch.as_deref(), Some("main"));
-    assert!(repo.recent_subjects(5).unwrap().is_empty());
+    assert!(repo.recent_commits(5).unwrap().is_empty());
 
     f.write("a.txt", "1\n");
     f.commit_all("first");
@@ -135,20 +135,22 @@ fn unborn_branch_and_detached_head() {
     f.git(&["checkout", "-q", "--detach", "HEAD~1"]);
     let repo = f.repo();
     assert_eq!(repo.branch, None);
-    assert_eq!(repo.recent_subjects(5).unwrap(), vec!["first".to_string()]);
+    let recent = repo.recent_commits(5).unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].subject, "first");
 }
 
 #[test]
-fn recent_subjects_newest_first() {
+fn recent_commits_newest_first() {
     let f = Fixture::new();
     for i in 0..7 {
         f.write("a.txt", format!("{i}\n"));
         f.commit_all(&format!("commit {i}"));
     }
-    let s = f.repo().recent_subjects(5).unwrap();
+    let s = f.repo().recent_commits(5).unwrap();
     assert_eq!(s.len(), 5);
-    assert_eq!(s[0], "commit 6");
-    assert_eq!(s[4], "commit 2");
+    assert_eq!(s[0].subject, "commit 6");
+    assert_eq!(s[4].subject, "commit 2");
 }
 
 #[test]

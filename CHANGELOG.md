@@ -4,6 +4,12 @@ All notable changes to Commitsmith. Versions follow [Semantic Versioning](https:
 
 ## Unreleased
 
+- `--style repo` (or `style = "repo"` in the config) learns the repository's style from its last 20
+  commits and matches it: Conventional Commits, `area: subject` or plain sentences, scopes, tense,
+  capitals, issue references and whether commits have bodies. A `Style:` line says what it found,
+  and `smith pr` titles follow it too.
+- With the other styles the commit history is no longer read; before, the last 5 commit subjects
+  were part of the prompt.
 - Colors in the terminal: `smith doctor`, the status lines, the draft (type, scope, subject,
   headings), the menu and prompts, the commit result, `smith pr`, `smith config` and `--help`.
   Piped output is unchanged, and `NO_COLOR` turns colors off.

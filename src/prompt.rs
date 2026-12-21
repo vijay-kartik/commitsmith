@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::cli::Style;
+use crate::convention::{Convention, Header};
 use crate::git::{Changes, Repo, Source};
 use crate::message::MAX_SUBJECT;
 
@@ -16,7 +16,7 @@ pub struct PromptInput<'a> {
     pub repo: &'a Repo,
     pub changes: &'a Changes,
     pub recent_subjects: &'a [String],
-    pub style: Style,
+    pub convention: &'a Convention,
     pub hint: Option<&'a str>,
     /// Language for the subject and body (`en` by default).
     pub language: &'a str,
@@ -38,26 +38,41 @@ pub fn build(input: &PromptInput<'_>) -> String {
     p.push_str("# Task\n\n");
     p.push_str(
         "Write a git commit message for the changes below. Reply with a JSON object with the fields \
-         `type`, `scope`, `subject`, `body` and `breaking_change`.\n\n",
+         `type`, `scope`, `subject`, `body`",
     );
+    p.push_str(if input.convention.issue.is_some() {
+        ", `breaking_change` and `issue`.\n\n"
+    } else {
+        " and `breaking_change`.\n\n"
+    });
     p.push_str("# Rules\n\n");
     let _ = writeln!(
         p,
-        "- `subject`: one line, imperative mood (\"add\", not \"added\" or \"adds\"), at most {MAX_SUBJECT} characters, no trailing period. Do not repeat the type or scope in it."
+        "- `subject`: one line, {}, at most {MAX_SUBJECT} characters, no trailing period. Do not repeat the type or scope in it.",
+        input.convention.tense_rule()
     );
-    match input.style {
-        Style::Conventional => {
-            p.push_str("- `subject` starts with a lowercase letter, as in Conventional Commits.\n")
-        }
-        Style::Plain => p.push_str("- `subject` starts with a capital letter.\n"),
-    }
+    p.push_str(if input.convention.capital {
+        "- `subject` starts with a capital letter.\n"
+    } else {
+        "- `subject` starts with a lowercase letter, unless its first word is a name that is always written with a capital.\n"
+    });
     p.push_str(
-        "- `type`: the Conventional Commits type that fits the change best: feat (new behaviour), fix (bug fix), docs, style (formatting only), refactor, perf, test, build (build system or dependencies), ci, chore, revert.\n\
-         - `scope`: a short lowercase noun for the area of the code that changed (for example a module or directory name), or null when the change is broad or the repository doesn't use scopes.\n\
-         - `body`: null when the subject says it all. Otherwise explain what changed and why, in plain prose or a short `- ` list, wrapped at 72 columns. Don't restate the diff line by line, and don't mention file names unless they help.\n\
+        "- `type`: the Conventional Commits type that fits the change best: feat (new behaviour), fix (bug fix), docs, style (formatting only), refactor, perf, test, build (build system or dependencies), ci, chore, revert.\n",
+    );
+    let _ = writeln!(p, "- `scope`: {}", input.convention.scope_rule());
+    p.push_str(
+        "- `body`: null when the subject says it all. Otherwise explain what changed and why, in plain prose or a short `- ` list, wrapped at 72 columns. Don't restate the diff line by line, and don't mention file names unless they help.\n\
          - `breaking_change`: null unless the change breaks existing users (removed or renamed public API, changed defaults, changed config or CLI flags); then one sentence that says what breaks and what to do instead.\n\
          - Describe only what the diff shows. Don't invent motivation, tickets or issue numbers.\n",
     );
+    if input.convention.no_bodies {
+        p.push_str(
+            "- Commits in this repository almost never have a body, so leave `body` null unless the subject alone would mislead.\n",
+        );
+    }
+    if let Some(rule) = input.convention.issue_rule() {
+        let _ = writeln!(p, "- `issue`: {rule}");
+    }
     if !is_english(input.language) {
         let _ = writeln!(
             p,
@@ -67,8 +82,13 @@ pub fn build(input: &PromptInput<'_>) -> String {
     }
     if !input.recent_subjects.is_empty() {
         p.push_str(
-            "- Match the language and conventions of the recent commit subjects below where they don't conflict with these rules.\n",
+            "- Match the tone, length and wording of the recent commit subjects below where they don't conflict with these rules.\n",
         );
+        if input.convention.header == Header::Plain {
+            p.push_str(
+                "- If most of those subjects share a pattern, such as an emoji or a `[tag]` in front, follow it in `subject`.\n",
+            );
+        }
     }
 
     if let Some(rules) = input.instructions.map(str::trim).filter(|r| !r.is_empty()) {
@@ -162,6 +182,8 @@ pub fn retry_note(previous: &str, problem: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::Style;
+    use crate::convention::PastCommit;
     use crate::git::{FileChange, FileStatus};
     use std::path::PathBuf;
 
@@ -202,7 +224,7 @@ mod tests {
             repo: &r,
             changes: &c,
             recent_subjects: &subjects,
-            style: Style::Conventional,
+            convention: &Convention::preset(Style::Conventional),
             hint: Some("closes the refresh bug"),
             language: "en",
             instructions: Some("Mention the ticket in the body."),
@@ -234,7 +256,7 @@ mod tests {
             repo: &r,
             changes: &c,
             recent_subjects: &[],
-            style: Style::Plain,
+            convention: &Convention::preset(Style::Plain),
             hint: None,
             language: "de",
             instructions: None,
@@ -247,6 +269,34 @@ mod tests {
         assert!(p.contains("this language: de"));
         assert!(!p.contains("# House rules"));
         assert!(p.contains("Feedback: mention the expiry"));
+    }
+
+    #[test]
+    fn describes_the_learned_conventions() {
+        let r = repo(true);
+        let c = changes(false);
+        let history: Vec<PastCommit> = ["Added x", "Fixed y", "Removed z", "Updated a", "Moved b"]
+            .iter()
+            .map(|s| PastCommit {
+                subject: format!("[ABC-1] {s}"),
+                ..PastCommit::default()
+            })
+            .collect();
+        let p = build(&PromptInput {
+            repo: &r,
+            changes: &c,
+            recent_subjects: &["[ABC-1] Added x".to_string()],
+            convention: &Convention::learn(&history),
+            hint: None,
+            language: "en",
+            instructions: None,
+            revisions: &[],
+        });
+        assert!(p.contains("`breaking_change` and `issue`."), "{p}");
+        assert!(p.contains("past tense"), "{p}");
+        assert!(p.contains("capital letter"), "{p}");
+        assert!(p.contains("almost never have a body"), "{p}");
+        assert!(p.contains("as `[ABC-123]`"), "{p}");
     }
 
     #[test]

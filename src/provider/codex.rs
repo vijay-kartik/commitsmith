@@ -203,7 +203,7 @@ mod tests {
             repo_root: Path::new("."),
             system: prompt::SYSTEM,
             prompt: "p".into(),
-            schema: message::schema(),
+            schema: message::schema(false),
             model: Some("gpt-5-codex"),
             timeout: super::super::DEFAULT_TIMEOUT,
             verbose: false,
@@ -224,9 +224,9 @@ mod tests {
 
     #[test]
     fn schema_drops_length_limits_only() {
-        let s = schema_for_codex(&message::schema());
+        let s = schema_for_codex(&message::schema(false));
         assert!(s["properties"]["subject"].get("maxLength").is_none());
-        assert_eq!(s["required"], message::schema()["required"]);
+        assert_eq!(s["required"], message::schema(false)["required"]);
         assert_eq!(s["additionalProperties"], false);
     }
 

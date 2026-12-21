@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cli::Style;
+use crate::convention::{Convention, Header};
 use crate::error::Error;
 use crate::git::branch::CommitInfo;
 use crate::git::{Changes, Repo};
@@ -132,7 +132,7 @@ pub struct PromptInput<'a> {
     /// Oldest first.
     pub commits: &'a [CommitInfo],
     pub changes: &'a Changes,
-    pub style: Style,
+    pub convention: &'a Convention,
     pub hint: Option<&'a str>,
     pub language: &'a str,
     pub template: Option<&'a str>,
@@ -151,14 +151,30 @@ pub fn build_prompt(input: &PromptInput<'_>) -> String {
         p,
         "- `title`: one line, at most {MAX_TITLE} characters, no trailing period. It sums up the whole branch, not its last commit."
     );
-    match input.style {
-        Style::Conventional => p.push_str(
-            "- Write the title as a Conventional Commits header, `type(scope): summary` (scope optional), with a lowercase imperative summary, for example `feat(cart): keep the cart across sessions`. Pick the type that fits the branch as a whole.\n",
+    let c = input.convention;
+    let capital = if c.capital {
+        "a capital"
+    } else {
+        "a lowercase"
+    };
+    let _ = match c.header {
+        Header::Conventional => writeln!(
+            p,
+            "- Write the title as a Conventional Commits header, `type(scope): summary` (scope optional), for example `feat(cart): keep the cart across sessions`. Pick the type that fits the branch as a whole. The summary starts with {capital} letter and uses {}.",
+            c.tense_rule()
         ),
-        Style::Plain => p.push_str(
-            "- Write the title as a short imperative sentence that starts with a capital letter, for example `Keep the cart across sessions`.\n",
+        Header::Area => writeln!(
+            p,
+            "- Write the title as `area: summary`, as this repository's commits do (areas in use: {}). The summary starts with {capital} letter and uses {}.",
+            c.scopes.join(", "),
+            c.tense_rule()
         ),
-    }
+        Header::Plain => writeln!(
+            p,
+            "- Write the title as a short sentence that starts with {capital} letter and uses {}, for example `Keep the cart across sessions`.",
+            c.tense_rule()
+        ),
+    };
     if input.template.is_some() {
         p.push_str(
             "- `body`: GitHub Markdown that fills in the repository's pull request template below. Keep its headings and order. Fill each section from the commits and diff; where they can't tell you the answer (for example how it was tested by hand), write `TODO`. Leave checkboxes unchecked unless the changes clearly do what they say.\n",
@@ -339,6 +355,7 @@ pub fn create_with_gh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::Style;
     use crate::git::{FileChange, FileStatus, Source};
 
     fn desc(v: Value) -> Result<PrDescription, String> {
@@ -452,7 +469,7 @@ mod tests {
             base: "origin/main",
             commits: &commits,
             changes: &c,
-            style: Style::Conventional,
+            convention: &Convention::preset(Style::Conventional),
             hint: Some("fixes the refresh bug"),
             language: "en",
             template: None,
@@ -484,7 +501,7 @@ mod tests {
             base: "main",
             commits: &commits,
             changes: &c,
-            style: Style::Plain,
+            convention: &Convention::preset(Style::Plain),
             hint: None,
             language: "de",
             template: Some("## Summary\n\n## Testing\n- [ ] tests pass"),
