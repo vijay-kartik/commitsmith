@@ -116,6 +116,8 @@ smith pr          # write a pull request title and description for the branch
 smith --help
 ```
 
+Output is in color in a terminal and plain when piped. Set `NO_COLOR=1` to turn colors off.
+
 ## Reviewing the message
 
 In a terminal, `smith` shows the draft and asks what to do next:
@@ -170,6 +172,8 @@ never sees an API key.
 It finds where the branch left its base (`origin/HEAD`, else `origin/main`, `origin/master`,
 `main` or `master`; `--base <branch>` picks another), and sends the model every commit subject
 and body since then, the file list and the branch's diff. Uncommitted changes are left out.
+
+![smith pr shows a draft title and description, and a menu to create the pull request](docs/smith-pr.png)
 
 The title follows `--style` (`feat(cart): ...` by default, or a plain sentence) and is at most 72
 characters. The body is GitHub Markdown: a short summary and a `## Changes` list. If the

@@ -163,9 +163,19 @@ impl Changes {
 
     /// For example "3 files staged (+84 -12)".
     pub fn summary(&self) -> String {
+        format!(
+            "{} (+{} -{})",
+            self.headline(),
+            self.additions(),
+            self.deletions()
+        )
+    }
+
+    /// The summary without the line counts, for example "3 files staged".
+    pub fn headline(&self) -> String {
         let n = self.files.len();
         let files = if n == 1 { "file" } else { "files" };
-        let what = match self.source {
+        match self.source {
             Source::Staged => format!("{n} {files} staged"),
             Source::All => {
                 let untracked = self.files.iter().filter(|f| f.untracked).count();
@@ -176,8 +186,7 @@ impl Changes {
                 }
             }
             Source::Branch => format!("{n} {files} changed on the branch"),
-        };
-        format!("{what} (+{} -{})", self.additions(), self.deletions())
+        }
     }
 
     /// One line per file, like `git diff --stat`, including files whose diff was left out.

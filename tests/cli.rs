@@ -69,6 +69,24 @@ fn doctor_fails_without_provider() {
         .stdout(predicate::str::contains("Install at least one provider"));
 }
 
+#[test]
+fn doctor_colors_follow_the_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    fake_bin(dir.path(), "git", "git version 2.47.0");
+    fake_bin(dir.path(), "claude", "2.1.300 (Claude Code)");
+    let run = |vars: &[(&str, &str)]| {
+        let mut cmd = smith(dir.path());
+        cmd.env_remove("NO_COLOR").env_remove("CLICOLOR_FORCE");
+        cmd.envs(vars.iter().copied()).arg("doctor");
+        String::from_utf8(cmd.assert().success().get_output().stdout.clone()).unwrap()
+    };
+    let plain = run(&[]);
+    assert!(plain.starts_with("ok git    git version 2.47.0  ["));
+    assert!(!plain.contains('\u{1b}'));
+    assert!(run(&[("CLICOLOR_FORCE", "1")]).contains("\u{1b}[32m✔"));
+    assert_eq!(run(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]), plain);
+}
+
 fn git(dir: &Path, args: &[&str]) {
     let ok = std::process::Command::new("git")
         .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
@@ -129,6 +147,22 @@ fn smith_with_bin(bin: &Path, repo: &Path) -> Command {
         .arg("-C")
         .arg(repo);
     cmd
+}
+
+/// `git commit -m "$(smith --dry-run)"` must never get escape codes, even with forced colors.
+#[test]
+fn captured_message_is_never_colored() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .env_remove("NO_COLOR")
+        .env("CLICOLOR_FORCE", "1")
+        .assert()
+        .success()
+        .stdout(SUCCESS_MESSAGE)
+        .stderr(predicate::str::contains("\u{1b}[32m+1\u{1b}[0m"));
 }
 
 #[test]

@@ -12,6 +12,7 @@ use crate::cli::{GenerateArgs, ProviderChoice, Scope, Style};
 use crate::error::Error;
 use crate::git::changes::{DEFAULT_MAX_DIFF_BYTES, DEFAULT_MAX_FILE_BYTES};
 use crate::provider::DEFAULT_TIMEOUT;
+use crate::ui::paint::Paint;
 
 /// Name of the per-repository config file, in the repository root.
 pub const REPO_FILE: &str = ".commitsmith.toml";
@@ -311,7 +312,7 @@ impl Config {
     }
 
     /// `smith config`: each setting, its value as TOML, and where it came from.
-    pub fn render(&self, locations: &[Location]) -> String {
+    pub fn render(&self, locations: &[Location], paint: Paint) -> String {
         fn q(s: &str) -> String {
             toml::Value::String(s.to_string()).to_string()
         }
@@ -363,7 +364,11 @@ impl Config {
         let width = rows.iter().map(|r| r.1.len()).max().unwrap_or(0).min(40);
         let mut out = String::new();
         for (key, value, source) in rows {
-            out.push_str(&format!("{key:<15}= {value:<width$}  # {source}\n"));
+            out.push_str(&format!(
+                "{}= {value:<width$}  {}\n",
+                paint.cyan(format_args!("{key:<15}")),
+                paint.dim(format_args!("# {source}"))
+            ));
         }
         out.push('\n');
         for l in locations {
@@ -371,7 +376,11 @@ impl Config {
                 "{} config: {} ({})\n",
                 l.label,
                 l.path.display(),
-                if l.found { "found" } else { "not found" }
+                if l.found {
+                    paint.green("found")
+                } else {
+                    paint.dim("not found")
+                }
             ));
         }
         out
@@ -496,7 +505,7 @@ instructions = ""          # extra house rules added to the prompt"#,
         let c = Config::resolve(&layers, &args(&[])).unwrap();
         assert_eq!(c.model.value, None);
         assert_eq!(c.instructions.value, None);
-        let shown = c.render(&[]);
+        let shown = c.render(&[], Paint::PLAIN);
         assert!(shown.contains("provider       = \"auto\""), "{shown}");
         assert!(shown.contains("exclude        = [\"*.lock\", \"*.min.js\", \"dist/**\"]"));
     }
