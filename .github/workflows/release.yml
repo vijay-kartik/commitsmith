@@ -3,13 +3,16 @@ name: Release
 # Pushing a version tag (for example `v0.2.0`) builds standalone `smith` binaries for macOS and
 # Windows and publishes them as assets of a GitHub Release for that tag.
 #
-# Running the workflow by hand (Actions > Release > Run workflow) builds the same binaries and
-# keeps them as workflow artifacts, without creating a release. Use it to check a build first.
+# Running the workflow by hand (Actions > Release > Run workflow), or a pull request that edits
+# this file, builds the same binaries and keeps them as workflow artifacts, without a release.
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  # Build (without releasing) when a PR changes this workflow, so changes to it get tested.
+  pull_request:
+    paths: [".github/workflows/release.yml"]
 
 permissions:
   contents: read
@@ -37,7 +40,7 @@ jobs:
   build:
     name: build (${{ matrix.target }})
     needs: check-version
-    # Run on manual dispatch too, where check-version is skipped.
+    # Run on manual dispatch and PRs too, where check-version is skipped.
     if: ${{ !failure() && !cancelled() }}
     runs-on: ${{ matrix.os }}
     strategy:
