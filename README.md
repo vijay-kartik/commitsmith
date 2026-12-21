@@ -70,18 +70,28 @@ the message and the new commit's hash as JSON.
 ## How the message is written
 
 `smith` sends a prompt (instructions, branch, the last 5 commit subjects, the file list and the
-diff) to `claude -p` on stdin, with no tools, no MCP servers and no saved session. Claude must
-answer with JSON matching a schema (`type`, `scope`, `subject`, `body`, `breaking_change`).
+diff) on stdin to one of two CLIs:
+
+- **Claude Code**: `claude -p --output-format json --json-schema ...`, with no tools, no MCP
+  servers and no saved session.
+- **Codex**: `codex exec --output-schema <file> --output-last-message <file> --sandbox read-only
+  --ephemeral -`. Codex can read the repository but not change it, and `smith` reads its final
+  message from the file.
+
+`--provider claude` or `--provider codex` picks one; by default `smith` uses `claude` if it is on
+your PATH, otherwise `codex`. The model must answer with JSON matching a schema (`type`, `scope`,
+`subject`, `body`, `breaking_change`).
 `smith` checks it: the subject must be one line of at most 72 characters; a trailing period, a
 repeated `type(scope):` prefix and long body lines are fixed automatically. An answer that still
 doesn't fit is sent back once with the problem, then `smith` gives up with exit code 5.
 
 `--style conventional` (the default) renders `type(scope)!: subject`, the body, and a
 `BREAKING CHANGE:` footer. `--style plain` renders only the subject and body. `--hint` adds your
-own context, `--model` picks the Claude model, and `--json` prints the message and its fields as
+own context, `--model` is passed to the provider, and `--json` prints the message and its fields as
 JSON.
 
-Your diff is sent to Anthropic through your own `claude` login; `smith` never sees an API key.
+Your diff is sent to Anthropic or OpenAI through your own `claude` or `codex` login; `smith`
+never sees an API key.
 
 ## Which changes are described
 
@@ -102,7 +112,7 @@ Your diff is sent to Anthropic through your own `claude` login; `smith` never se
 | M1 | Repo detection and change collection | done |
 | M2 | Claude adapter, JSON schema, parsing, validation | done |
 | M3 | Review loop, editor, commit | done |
-| M4 | Codex adapter and auto-detection | |
+| M4 | Codex adapter and auto-detection | done |
 | M5 | Config file, `--json`, secret check, polish | |
 | M6 | Release packaging | |
 

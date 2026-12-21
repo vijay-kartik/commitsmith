@@ -1,0 +1,3 @@
+```json
+{"type":"fix","scope":"git","subject":"handle a detached HEAD","body":null,"breaking_change":null}
+```

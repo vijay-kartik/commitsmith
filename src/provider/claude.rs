@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use super::{GenerateRequest, Provider, ProviderError, Reply};
+use super::{
+    GenerateRequest, Provider, ProviderError, Reply, first_line, looks_like_auth, parse_text,
+};
 use crate::process::{self, Output, TimedOut};
 use crate::prompt;
 
@@ -159,18 +161,6 @@ pub fn parse(out: &Output) -> Result<Reply, ProviderError> {
     Ok(Reply { value, details })
 }
 
-/// Parse a JSON object from free text, allowing a Markdown code fence around it.
-fn parse_text(text: &str) -> Option<Value> {
-    let t = text.trim();
-    let t = t
-        .strip_prefix("```json")
-        .or_else(|| t.strip_prefix("```"))
-        .map(|rest| rest.trim_end().strip_suffix("```").unwrap_or(rest))
-        .unwrap_or(t);
-    let v: Value = serde_json::from_str(t.trim()).ok()?;
-    v.is_object().then_some(v)
-}
-
 fn not_json(out: &Output) -> ProviderError {
     let stderr = out.stderr.trim();
     if !out.success || out.stdout.trim().is_empty() {
@@ -198,28 +188,6 @@ fn error_for(reason: &str) -> ProviderError {
     } else {
         ProviderError::Failed(format!("claude failed: {reason}"))
     }
-}
-
-fn looks_like_auth(text: &str) -> bool {
-    let t = text.to_lowercase();
-    [
-        "not signed in",
-        "not logged in",
-        "authentication",
-        "invalid api key",
-        "/login",
-        "please log in",
-        "oauth token",
-    ]
-    .iter()
-    .any(|needle| t.contains(needle))
-}
-
-fn first_line(s: &str) -> &str {
-    s.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

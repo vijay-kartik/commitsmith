@@ -233,15 +233,144 @@ fn claude_not_signed_in_exits_4() {
         .stderr(predicate::str::contains("isn't signed in"));
 }
 
+/// Write a fake `codex` into `dir`. It records its arguments (and, on Unix, its stdin). If
+/// `tests/fixtures/codex/<reply>` is given, it writes that file to the path after
+/// `--output-last-message`; otherwise it prints `fail` to stderr and exits 1.
+fn fake_codex(dir: &Path, reply: Option<&str>, fail: &str) {
+    if let Some(reply) = reply {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/codex")
+            .join(reply);
+        std::fs::copy(fixture, dir.join("reply.txt")).unwrap();
+    }
+    std::fs::write(dir.join("fail.txt"), format!("{fail}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("codex");
+        let script = r#"#!/bin/sh
+d=$(dirname "$0")
+printf '%s\n' "$@" > "$d/args.txt"
+cat > "$d/prompt.txt"
+[ -f "$d/reply.txt" ] || { cat "$d/fail.txt" >&2; exit 1; }
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--output-last-message" ]; then cp "$d/reply.txt" "$2"; fi
+  shift
+done
+echo "codex fake done" >&2
+"#;
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let script = "@echo off\r\n\
+            echo %* > \"%~dp0args.txt\"\r\n\
+            if not exist \"%~dp0reply.txt\" (\r\n\
+              type \"%~dp0fail.txt\" 1>&2\r\n\
+              exit /b 1\r\n\
+            )\r\n\
+            :loop\r\n\
+            if \"%~1\"==\"\" goto done\r\n\
+            if \"%~1\"==\"--output-last-message\" copy /y \"%~dp0reply.txt\" \"%~2\" >nul\r\n\
+            shift\r\n\
+            goto loop\r\n\
+            :done\r\n";
+        std::fs::write(dir.join("codex.cmd"), script).unwrap();
+    }
+}
+
 #[test]
-fn codex_is_not_built_yet() {
+fn codex_writes_the_message() {
     let repo = repo_with_change();
     let bin = tempfile::tempdir().unwrap();
+    fake_codex(bin.path(), Some("success.json"), "");
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "--provider", "codex", "--model", "gpt-5-codex"])
+        .assert()
+        .success()
+        .stdout(SUCCESS_MESSAGE)
+        .stderr(predicate::str::contains("Asking codex"));
+
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    for flag in [
+        "exec",
+        "--output-schema",
+        "--output-last-message",
+        "--sandbox",
+        "read-only",
+        "--ephemeral",
+        "gpt-5-codex",
+    ] {
+        assert!(args.contains(flag), "{flag} missing from {args}");
+    }
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(
+            prompt.starts_with("You write git commit messages."),
+            "{prompt}"
+        );
+        assert!(prompt.contains("+two"), "{prompt}");
+    }
+}
+
+#[test]
+fn auto_picks_codex_when_claude_is_missing() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_codex(bin.path(), Some("fenced.txt"), "");
+
+    // The real PATH without any directory that has a claude in it, after the fake codex.
+    let mut dirs = vec![bin.path().to_path_buf()];
+    dirs.extend(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|d| which::which_in("claude", Some(d), ".").is_err()),
+    );
+    let mut cmd = Command::cargo_bin("smith").unwrap();
+    cmd.env("PATH", std::env::join_paths(dirs).unwrap())
+        .arg("-C")
+        .arg(repo.path());
+    cmd.arg("--dry-run")
+        .assert()
+        .success()
+        .stdout("fix(git): handle a detached HEAD\n")
+        .stderr(predicate::str::contains("Asking codex"));
+}
+
+#[test]
+fn codex_not_signed_in_exits_4() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_codex(
+        bin.path(),
+        None,
+        "ERROR: unexpected status 401 Unauthorized: Missing bearer or basic authentication",
+    );
+
     smith_with_bin(bin.path(), repo.path())
         .args(["--dry-run", "--provider", "codex"])
         .assert()
-        .code(1)
-        .stderr(predicate::str::contains("M4"));
+        .code(4)
+        .stdout("")
+        .stderr(predicate::str::contains("codex login"));
+}
+
+#[test]
+fn codex_commits_with_yes() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_codex(bin.path(), Some("success.json"), "");
+
+    smith_committing(bin.path(), repo.path())
+        .args(["--yes", "--provider", "codex"])
+        .assert()
+        .success();
+    assert_eq!(
+        git_output(repo.path(), &["log", "-1", "--format=%B"]).trim_end(),
+        SUCCESS_MESSAGE.trim_end()
+    );
 }
 
 #[test]
