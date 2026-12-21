@@ -1,10 +1,46 @@
 # Commitsmith
 
+[![CI](https://github.com/vijay-kartik/commitsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/vijay-kartik/commitsmith/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Commit messages written from your diff, by the AI CLI you already use.**
+
 `smith` reads the uncommitted changes in your git repository, asks the
 [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex) CLI to write a
-commit message, lets you revise it, and commits.
+commit message, lets you revise it in plain words, and commits. One small binary for Linux, macOS
+and Windows. No API keys: it uses your existing `claude` or `codex` login.
 
-Status: feature-complete for 0.1.0, not released yet. See the milestones below.
+![smith writes a commit message, takes feedback, and commits](docs/demo.gif)
+
+<sub>The recording is the real `smith` binary; the model's replies are canned so the demo is
+repeatable.</sub>
+
+## Why
+
+- **Run it anywhere in a repo.** It finds the repository, describes what's staged (or everything,
+  if nothing is), and leaves lock files, binaries and minified files out of the prompt.
+- **You stay in charge.** Commit, give feedback ("mention the expiry, shorter body"), edit in your
+  editor, or ask for another draft. Nothing is committed until you say so.
+- **Messages that fit your history.** Conventional Commits by default (`feat(cart): ...`), or plain
+  subject and body. The model answers in checked JSON, so subjects stay one line under 72
+  characters.
+- **Careful with your code.** A secret check runs before any diff leaves your machine, Claude runs
+  with no tools, and Codex runs in a read-only sandbox.
+- **Scriptable.** `--yes`, `--dry-run` and `--json` for hooks and scripts.
+
+## Quick start
+
+```
+# 1. Install (Linux and macOS; Windows below)
+curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh
+
+# 2. Check that git and claude or codex are found
+smith doctor
+
+# 3. In any repository with changes
+git add -p        # optional: stage what you want committed
+smith
+```
 
 ## Install
 
@@ -44,15 +80,6 @@ run (the install script doesn't).
 
 **From source**: `cargo install --git https://github.com/vijay-kartik/commitsmith` (or
 `cargo install commitsmith` once it is published to crates.io).
-
-## Releasing
-
-1. Set `version` in `Cargo.toml` and move the `Unreleased` notes in `CHANGELOG.md` under it.
-2. Merge to `main`, then push a matching tag: `git tag v0.1.0 && git push origin v0.1.0`.
-3. The Release workflow checks the tag matches `Cargo.toml`, builds the five binaries, smoke
-   tests each, and publishes a GitHub Release with the archives, checksums and install scripts.
-4. Optionally, `cargo publish` to put the crate on crates.io (the name `commitsmith` is free as
-   of 2026-12-21).
 
 ## Usage
 
@@ -158,17 +185,19 @@ or set `secret_check = false` to skip it. It's a seatbelt, not a full secret sca
 - During a merge, rebase, cherry-pick or revert, `smith` stops (git writes those messages)
   unless you pass `--force`.
 
-## Milestones
+## Contributing
 
-| # | Scope | Status |
-|---|---|---|
-| M0 | Scaffold, CI on Linux/macOS/Windows, CLI skeleton, `smith doctor` | done |
-| M1 | Repo detection and change collection | done |
-| M2 | Claude adapter, JSON schema, parsing, validation | done |
-| M3 | Review loop, editor, commit | done |
-| M4 | Codex adapter and auto-detection | done |
-| M5 | Config file, `--json`, secret check, polish | done |
-| M6 | Release packaging | ready; done when the v0.1.0 tag is pushed |
+Issues and pull requests are welcome. `cargo test` runs the test suite; CI runs it on
+Linux, macOS and Windows. Release notes are in [CHANGELOG.md](CHANGELOG.md).
+
+### Releasing
+
+1. Set `version` in `Cargo.toml` and move the `Unreleased` notes in `CHANGELOG.md` under it.
+2. Merge to `main`, then push a matching tag: `git tag v0.1.0 && git push origin v0.1.0`.
+3. The Release workflow checks the tag matches `Cargo.toml`, builds the five binaries, smoke
+   tests each, and publishes a GitHub Release with the archives, checksums and install scripts.
+4. Optionally, `cargo publish` to put the crate on crates.io (the name `commitsmith` is free as
+   of 2026-12-21).
 
 ## License
 
