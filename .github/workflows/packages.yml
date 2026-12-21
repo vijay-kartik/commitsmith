@@ -43,9 +43,9 @@ jobs:
     env:
       PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
     steps:
+      # The workflow's own commit, not the tag: the formula only needs the release's checksums,
+      # and older tags (v0.1.0) predate packaging/render.py.
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag }}
 
       - name: Skip prereleases and missing token
         id: gate
