@@ -2,13 +2,21 @@
 
 All notable changes to Commitsmith. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.2.0
+
+### New
 
 - `smith pr` writes a pull request title and description from the commits on the current branch
   since its base (`--base`, else `origin/HEAD`, `main` or `master`). It follows the repository's
   pull request template when there is one. Review it like a commit message, then create the
   pull request with `gh pr create` (`--draft` for a draft) or print it. `--yes`, `--dry-run` and
   `--json` work as for commits.
+
+### Packaging
+
+- Each `v*` release tag now also publishes the Homebrew formula (`vijay-kartik/tap`), the
+  Scoop manifest (`vijay-kartik/scoop-bucket`) and the crate on crates.io from the release
+  workflow. Pull requests check that the formula and manifest install on macOS and Windows.
 
 ## 0.1.0
 
