@@ -4,64 +4,148 @@
 [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex) CLI to write a
 commit message, lets you revise it, and commits.
 
-Status: early development. See the milestones below.
+Status: feature-complete for 0.1.0, not released yet. See the milestones below.
 
-## Install (prebuilt binary)
+## Install
 
-Each [release](https://github.com/vijay-kartik/commitsmith/releases) has a standalone `smith`
-binary for:
+You need `git` and at least one of `claude` or `codex` on your PATH, logged in. Then:
+
+**Linux and macOS**
+
+```
+curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh
+```
+
+**Windows (PowerShell)**
+
+```
+irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex
+```
+
+The scripts download the right binary from the latest
+[release](https://github.com/vijay-kartik/commitsmith/releases), check its SHA-256, and put it
+in `~/.local/bin` (Linux, macOS) or `%LOCALAPPDATA%\Programs\smith` (Windows, added to your
+PATH). Set `SMITH_VERSION` to pick a version and `SMITH_INSTALL_DIR` to pick the folder. They
+need the repository to be public.
+
+**By hand**: each release has a standalone binary, with a `.sha256` next to it:
 
 | Platform | File |
 |---|---|
+| Linux, x86_64 (static) | `smith-<version>-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM64 (static) | `smith-<version>-aarch64-unknown-linux-musl.tar.gz` |
 | macOS, Apple Silicon | `smith-<version>-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel | `smith-<version>-x86_64-apple-darwin.tar.gz` |
 | Windows, x64 | `smith-<version>-x86_64-pc-windows-msvc.zip` |
 
-Unpack it and put `smith` (or `smith.exe`) somewhere on your PATH. Each file has a `.sha256`
-next to it. The macOS binaries are not signed yet, so the first run may need
-`xattr -d com.apple.quarantine ./smith`.
+Unpack it and put `smith` (or `smith.exe`) on your PATH. The macOS binaries are not signed yet,
+so a browser-downloaded one may need `xattr -d com.apple.quarantine ./smith` before its first
+run (the install script doesn't).
 
-To publish a release, set `version` in `Cargo.toml`, merge, then push a matching tag
-(`git tag v0.2.0 && git push origin v0.2.0`). The Release workflow builds the binaries and
-attaches them to a GitHub Release for that tag.
+**From source**: `cargo install --git https://github.com/vijay-kartik/commitsmith` (or
+`cargo install commitsmith` once it is published to crates.io).
 
-## Install (from source)
+## Releasing
 
-```
-cargo install --git https://github.com/vijay-kartik/commitsmith
-```
-
-This installs one binary, `smith`. You also need `git` and at least one of `claude` or `codex`
-on your PATH, logged in.
+1. Set `version` in `Cargo.toml` and move the `Unreleased` notes in `CHANGELOG.md` under it.
+2. Merge to `main`, then push a matching tag: `git tag v0.1.0 && git push origin v0.1.0`.
+3. The Release workflow checks the tag matches `Cargo.toml`, builds the five binaries, smoke
+   tests each, and publishes a GitHub Release with the archives, checksums and install scripts.
+4. Optionally, `cargo publish` to put the crate on crates.io (the name `commitsmith` is free as
+   of 2026-12-21).
 
 ## Usage
 
 ```
 smith doctor      # check that git, claude and codex are installed
-smith --dry-run   # write a commit message for your changes and print it
+smith config      # show the settings in effect and where each comes from
+smith             # write a commit message, review it, and commit
+smith --dry-run   # only print the message
+smith --yes       # commit the first draft without asking
 smith -v          # also show the diff, the claude command, timing and cost
-smith             # generate, review and commit (the review loop and commit come in M3)
 smith --help
 ```
 
-Until M3, `smith` prints the message without committing. To commit it yourself:
-`smith --dry-run | git commit -F -`.
+## Reviewing the message
+
+In a terminal, `smith` shows the draft and asks what to do next:
+
+| Choice | What happens |
+|---|---|
+| Commit | Runs `git commit -F` with the message. Hooks and signing run as usual. |
+| Give feedback and regenerate | Asks for a line of feedback (for example "mention the expiry, shorter body") and asks for a new draft. Feedback adds up: each new draft sees every earlier draft and comment. |
+| Edit in your editor | Opens the draft in `GIT_EDITOR`, `core.editor`, `VISUAL` or `EDITOR` (else `notepad` on Windows, `vi` elsewhere). What you save is used as is. |
+| Regenerate | Asks for a different draft from the same changes. |
+| Print only | Prints the message on stdout and exits without committing. |
+| Quit | Exits with code 130 (Escape, `q` and Ctrl-C do the same). |
+
+If nothing was staged, `smith` described all your changes, so before committing it asks to stage
+them all with `git add --all` (`-a` stages without asking). If a hook or signing makes
+`git commit` fail, `smith` exits with code 6 and keeps the message in `.git/COMMITSMITH_MSG`;
+commit it later with `git commit -F .git/COMMITSMITH_MSG`.
+
+When stdin, stdout or stderr isn't a terminal (a script, a pipe, a git hook), `smith` prints the
+message and commits nothing, unless you pass `--yes`. `smith --yes --json` commits and prints
+the message and the new commit's hash as JSON.
 
 ## How the message is written
 
 `smith` sends a prompt (instructions, branch, the last 5 commit subjects, the file list and the
-diff) to `claude -p` on stdin, with no tools, no MCP servers and no saved session. Claude must
-answer with JSON matching a schema (`type`, `scope`, `subject`, `body`, `breaking_change`).
+diff) on stdin to one of two CLIs:
+
+- **Claude Code**: `claude -p --output-format json --json-schema ...`, with no tools, no MCP
+  servers and no saved session.
+- **Codex**: `codex exec --output-schema <file> --output-last-message <file> --sandbox read-only
+  --ephemeral -`. Codex can read the repository but not change it, and `smith` reads its final
+  message from the file.
+
+`--provider claude` or `--provider codex` picks one; by default `smith` uses `claude` if it is on
+your PATH, otherwise `codex`. The model must answer with JSON matching a schema (`type`, `scope`,
+`subject`, `body`, `breaking_change`).
 `smith` checks it: the subject must be one line of at most 72 characters; a trailing period, a
 repeated `type(scope):` prefix and long body lines are fixed automatically. An answer that still
 doesn't fit is sent back once with the problem, then `smith` gives up with exit code 5.
 
 `--style conventional` (the default) renders `type(scope)!: subject`, the body, and a
 `BREAKING CHANGE:` footer. `--style plain` renders only the subject and body. `--hint` adds your
-own context, `--model` picks the Claude model, and `--json` prints the message and its fields as
+own context, `--model` is passed to the provider, and `--json` prints the message and its fields as
 JSON.
 
-Your diff is sent to Anthropic through your own `claude` login; `smith` never sees an API key.
+Your diff is sent to Anthropic or OpenAI through your own `claude` or `codex` login; `smith`
+never sees an API key.
+
+## Configuration
+
+Settings come from, highest first: command-line flags, the `COMMITSMITH_PROVIDER` and
+`COMMITSMITH_MODEL` environment variables, `.commitsmith.toml` in the repository root, your user
+config file, then the defaults below. The user file is `~/.config/commitsmith/config.toml` on
+Linux, `~/Library/Application Support/commitsmith/config.toml` on macOS and
+`%APPDATA%\commitsmith\config\config.toml` on Windows; set `COMMITSMITH_CONFIG` to use another
+path. `smith config` prints every setting and where it came from.
+
+```toml
+provider = "auto"          # claude | codex | auto
+model = ""                 # passed to the provider when set
+style = "conventional"     # conventional | plain
+scope = "auto"             # staged | all | auto
+language = "en"            # language for the subject and body
+timeout_secs = 120         # how long the provider may take
+max_diff_bytes = 61440     # diff budget in total
+max_file_bytes = 8192      # diff budget per file
+exclude = ["dist/**"]      # more files whose diff isn't sent (user and repo lists add up)
+instructions = ""          # house rules added to the prompt
+secret_check = true        # stop before sending a diff that looks like it has secrets
+```
+
+Unknown keys and bad values are errors (exit code 2), so typos don't go unnoticed.
+
+## Secret check
+
+Before anything is sent, `smith` looks at the added lines and file names for obvious secrets:
+private keys, AWS, GitHub, Slack, Anthropic, OpenAI, Google and Stripe keys, `.env` files, and
+`.pem`/`.key` files. It lists what it found (file and line, never the secret itself). In a
+terminal it asks before sending; otherwise it stops with exit code 2. Pass `--no-secret-check`
+or set `secret_check = false` to skip it. It's a seatbelt, not a full secret scanner.
 
 ## Which changes are described
 
@@ -81,10 +165,10 @@ Your diff is sent to Anthropic through your own `claude` login; `smith` never se
 | M0 | Scaffold, CI on Linux/macOS/Windows, CLI skeleton, `smith doctor` | done |
 | M1 | Repo detection and change collection | done |
 | M2 | Claude adapter, JSON schema, parsing, validation | done |
-| M3 | Review loop, editor, commit | |
-| M4 | Codex adapter and auto-detection | |
-| M5 | Config file, `--json`, secret check, polish | |
-| M6 | Release packaging | |
+| M3 | Review loop, editor, commit | done |
+| M4 | Codex adapter and auto-detection | done |
+| M5 | Config file, `--json`, secret check, polish | done |
+| M6 | Release packaging | ready; done when the v0.1.0 tag is pushed |
 
 ## License
 

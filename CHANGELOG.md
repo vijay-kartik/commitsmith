@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to Commitsmith. Versions follow [Semantic Versioning](https://semver.org).
+
+## Unreleased (0.1.0)
+
+First release.
+
+- `smith` collects the uncommitted changes in the current repository (staged changes if
+  anything is staged, otherwise everything), asks the Claude Code (`claude`) or Codex (`codex`)
+  CLI for a commit message as schema-checked JSON, and commits it.
+- Review loop: commit, give feedback and regenerate, edit in your editor, regenerate, print
+  only, or quit. `--yes` commits without asking; `--dry-run` only prints.
+- Providers: `--provider claude|codex|auto`; auto prefers claude, then codex.
+- Config: `.commitsmith.toml` in the repository, a user config file, `COMMITSMITH_PROVIDER` and
+  `COMMITSMITH_MODEL`; `smith config` shows the settings in effect and their sources.
+- Secret check before sending a diff; `--no-secret-check` skips it.
+- `smith doctor` checks git, claude and codex.
+- Binaries for Linux (x86_64, ARM64; static), macOS (Apple Silicon, Intel) and Windows (x64),
+  with install scripts for each.

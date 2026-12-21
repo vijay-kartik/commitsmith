@@ -25,3 +25,90 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
+
+  # Run the install scripts against a local copy of a release, so they are tested before a
+  # real release exists.
+  install-scripts:
+    name: install script (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: install-${{ matrix.target }}
+      - name: Build and package like the Release workflow
+        shell: bash
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }}
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          name="smith-$version-${{ matrix.target }}"
+          dir="fake-release/download/v$version"
+          mkdir -p "$dir/$name"
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            cp "target/${{ matrix.target }}/release/smith.exe" "$dir/$name/"
+            (cd "$dir" && 7z a -tzip "$name.zip" "$name" > /dev/null && sha256sum "$name.zip" > "$name.zip.sha256")
+          else
+            cp "target/${{ matrix.target }}/release/smith" "$dir/$name/"
+            (cd "$dir" && tar -czf "$name.tar.gz" "$name" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          fi
+      - name: Start the fake release server
+        shell: bash
+        run: |
+          py=python3
+          if [ "$RUNNER_OS" = "Windows" ]; then py=python; fi
+          "$py" install/test-server.py fake-release "$VERSION" 8765 &
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            curl -fsS -o /dev/null "http://127.0.0.1:8765/latest" && break
+            sleep 1
+          done
+      - name: install.sh
+        if: runner.os != 'Windows'
+        env:
+          SMITH_BASE_URL: http://127.0.0.1:8765
+          SMITH_INSTALL_DIR: ${{ runner.temp }}/smith-bin
+        run: |
+          sh install/install.sh
+          "$SMITH_INSTALL_DIR/smith" --version | grep -q "smith $VERSION"
+      - name: install.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SMITH_BASE_URL: http://127.0.0.1:8765
+          SMITH_INSTALL_DIR: ${{ runner.temp }}\smith-bin
+        run: |
+          ./install/install.ps1
+          $out = & "$env:SMITH_INSTALL_DIR\smith.exe" --version
+          if ($out -ne "smith $env:VERSION") { throw "unexpected version: $out" }
+      - name: install.ps1 in Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          SMITH_BASE_URL: http://127.0.0.1:8765
+          SMITH_INSTALL_DIR: ${{ runner.temp }}\smith-bin-51
+        run: |
+          ./install/install.ps1
+          $out = & "$env:SMITH_INSTALL_DIR\smith.exe" --version
+          if ($out -ne "smith $env:VERSION") { throw "unexpected version: $out" }
+
+  package:
+    name: cargo package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo package --locked

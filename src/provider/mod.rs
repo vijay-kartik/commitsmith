@@ -1,6 +1,7 @@
 //! The provider layer: picking a CLI, asking it for a message, and checking the answer.
 
 pub mod claude;
+pub mod codex;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -61,30 +62,28 @@ fn select_with(
     choice: ProviderChoice,
     locate: impl Fn(&str) -> Option<PathBuf>,
 ) -> Result<Box<dyn Provider>, Error> {
-    let codex_not_built = || {
-        Error::NotImplemented(
-            "the codex provider isn't built yet (milestone M4); install claude or use --provider claude",
-        )
-    };
+    let claude = |path| -> Box<dyn Provider> { Box::new(claude::Claude::new(path)) };
+    let codex = |path| -> Box<dyn Provider> { Box::new(codex::Codex::new(path)) };
     match choice {
-        ProviderChoice::Claude => match locate("claude") {
-            Some(path) => Ok(Box::new(claude::Claude::new(path))),
-            None => Err(Error::ProviderUnavailable(format!(
+        ProviderChoice::Claude => locate("claude").map(claude).ok_or_else(|| {
+            Error::ProviderUnavailable(format!(
                 "claude was not found on PATH; install it from {CLAUDE_INSTALL}"
-            ))),
-        },
-        ProviderChoice::Codex => Err(codex_not_built()),
-        ProviderChoice::Auto => {
-            if let Some(path) = locate("claude") {
-                Ok(Box::new(claude::Claude::new(path)))
-            } else if locate("codex").is_some() {
-                Err(codex_not_built())
-            } else {
-                Err(Error::ProviderUnavailable(format!(
+            ))
+        }),
+        ProviderChoice::Codex => locate("codex").map(codex).ok_or_else(|| {
+            Error::ProviderUnavailable(format!(
+                "codex was not found on PATH; install it from {CODEX_INSTALL}"
+            ))
+        }),
+        // Claude first when both are installed (decided 2026-12-20).
+        ProviderChoice::Auto => locate("claude")
+            .map(claude)
+            .or_else(|| locate("codex").map(codex))
+            .ok_or_else(|| {
+                Error::ProviderUnavailable(format!(
                     "neither claude nor codex was found on PATH; install one:\n  claude: {CLAUDE_INSTALL}\n  codex:  {CODEX_INSTALL}"
-                )))
-            }
-        }
+                ))
+            }),
     }
 }
 
@@ -139,6 +138,42 @@ pub fn generate_message(
         "{} returned a message that couldn't be used, twice: {last_problem}",
         provider.name()
     )))
+}
+
+/// Parse a JSON object from free text, allowing a Markdown code fence around it.
+pub(crate) fn parse_text(text: &str) -> Option<Value> {
+    let t = text.trim();
+    let t = t
+        .strip_prefix("```json")
+        .or_else(|| t.strip_prefix("```"))
+        .map(|rest| rest.trim_end().strip_suffix("```").unwrap_or(rest))
+        .unwrap_or(t);
+    let v: Value = serde_json::from_str(t.trim()).ok()?;
+    v.is_object().then_some(v)
+}
+
+pub(crate) fn looks_like_auth(text: &str) -> bool {
+    let t = text.to_lowercase();
+    [
+        "not signed in",
+        "not logged in",
+        "authentication",
+        "invalid api key",
+        "/login",
+        "please log in",
+        "oauth token",
+        "unauthorized",
+        "codex login",
+    ]
+    .iter()
+    .any(|needle| t.contains(needle))
+}
+
+pub(crate) fn first_line(s: &str) -> &str {
+    s.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -243,26 +278,22 @@ mod tests {
         let none = |_: &str| None;
         let both = |n: &str| Some(PathBuf::from(format!("/bin/{n}")));
         let codex_only = |n: &str| (n == "codex").then(|| PathBuf::from("/bin/codex"));
+        let name = |c, l: &dyn Fn(&str) -> Option<PathBuf>| select_with(c, l).map(|p| p.name());
 
-        assert_eq!(
-            select_with(ProviderChoice::Auto, both).unwrap().name(),
-            "claude"
-        );
+        assert_eq!(name(ProviderChoice::Auto, &both).unwrap(), "claude");
+        assert_eq!(name(ProviderChoice::Auto, &codex_only).unwrap(), "codex");
+        assert_eq!(name(ProviderChoice::Codex, &both).unwrap(), "codex");
         assert!(matches!(
-            select_with(ProviderChoice::Auto, none),
+            name(ProviderChoice::Auto, &none),
             Err(Error::ProviderUnavailable(_))
         ));
         assert!(matches!(
-            select_with(ProviderChoice::Auto, codex_only),
-            Err(Error::NotImplemented(_))
-        ));
-        assert!(matches!(
-            select_with(ProviderChoice::Claude, codex_only),
+            name(ProviderChoice::Claude, &codex_only),
             Err(Error::ProviderUnavailable(_))
         ));
         assert!(matches!(
-            select_with(ProviderChoice::Codex, both),
-            Err(Error::NotImplemented(_))
+            name(ProviderChoice::Codex, &none),
+            Err(Error::ProviderUnavailable(m)) if m.contains("codex was not found")
         ));
     }
 }

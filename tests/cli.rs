@@ -21,7 +21,7 @@ fn fake_bin(dir: &Path, name: &str, output: &str) {
 
 fn smith(path_dir: &Path) -> Command {
     let mut cmd = Command::cargo_bin("smith").unwrap();
-    cmd.env("PATH", path_dir);
+    cmd.env("PATH", path_dir).env("COMMITSMITH_CONFIG", "");
     #[cfg(windows)]
     cmd.env("PATHEXT", ".COM;.EXE;.BAT;.CMD");
     cmd
@@ -122,6 +122,10 @@ fn smith_with_bin(bin: &Path, repo: &Path) -> Command {
     ));
     let mut cmd = Command::cargo_bin("smith").unwrap();
     cmd.env("PATH", std::env::join_paths(paths).unwrap())
+        // Ignore the machine's own config file and environment.
+        .env("COMMITSMITH_CONFIG", "")
+        .env_remove("COMMITSMITH_PROVIDER")
+        .env_remove("COMMITSMITH_MODEL")
         .arg("-C")
         .arg(repo);
     cmd
@@ -233,15 +237,146 @@ fn claude_not_signed_in_exits_4() {
         .stderr(predicate::str::contains("isn't signed in"));
 }
 
+/// Write a fake `codex` into `dir`. It records its arguments (and, on Unix, its stdin). If
+/// `tests/fixtures/codex/<reply>` is given, it writes that file to the path after
+/// `--output-last-message`; otherwise it prints `fail` to stderr and exits 1.
+fn fake_codex(dir: &Path, reply: Option<&str>, fail: &str) {
+    if let Some(reply) = reply {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/codex")
+            .join(reply);
+        std::fs::copy(fixture, dir.join("reply.txt")).unwrap();
+    }
+    std::fs::write(dir.join("fail.txt"), format!("{fail}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("codex");
+        let script = r#"#!/bin/sh
+d=$(dirname "$0")
+printf '%s\n' "$@" > "$d/args.txt"
+cat > "$d/prompt.txt"
+[ -f "$d/reply.txt" ] || { cat "$d/fail.txt" >&2; exit 1; }
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--output-last-message" ]; then cp "$d/reply.txt" "$2"; fi
+  shift
+done
+echo "codex fake done" >&2
+"#;
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        // `shift` also shifts %0, so the script's folder is saved first.
+        let script = "@echo off\r\n\
+            set \"d=%~dp0\"\r\n\
+            echo %* > \"%d%args.txt\"\r\n\
+            if not exist \"%d%reply.txt\" (\r\n\
+              type \"%d%fail.txt\" 1>&2\r\n\
+              exit /b 1\r\n\
+            )\r\n\
+            :loop\r\n\
+            if \"%~1\"==\"\" goto done\r\n\
+            if \"%~1\"==\"--output-last-message\" copy /y \"%d%reply.txt\" \"%~2\" >nul\r\n\
+            shift\r\n\
+            goto loop\r\n\
+            :done\r\n";
+        std::fs::write(dir.join("codex.cmd"), script).unwrap();
+    }
+}
+
 #[test]
-fn codex_is_not_built_yet() {
+fn codex_writes_the_message() {
     let repo = repo_with_change();
     let bin = tempfile::tempdir().unwrap();
+    fake_codex(bin.path(), Some("success.json"), "");
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "--provider", "codex", "--model", "gpt-5-codex"])
+        .assert()
+        .success()
+        .stdout(SUCCESS_MESSAGE)
+        .stderr(predicate::str::contains("Asking codex"));
+
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    for flag in [
+        "exec",
+        "--output-schema",
+        "--output-last-message",
+        "--sandbox",
+        "read-only",
+        "--ephemeral",
+        "gpt-5-codex",
+    ] {
+        assert!(args.contains(flag), "{flag} missing from {args}");
+    }
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(
+            prompt.starts_with("You write git commit messages."),
+            "{prompt}"
+        );
+        assert!(prompt.contains("+two"), "{prompt}");
+    }
+}
+
+#[test]
+fn auto_picks_codex_when_claude_is_missing() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_codex(bin.path(), Some("fenced.txt"), "");
+
+    // The real PATH without any directory that has a claude in it, after the fake codex.
+    let mut dirs = vec![bin.path().to_path_buf()];
+    dirs.extend(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|d| which::which_in("claude", Some(d), ".").is_err()),
+    );
+    let mut cmd = Command::cargo_bin("smith").unwrap();
+    cmd.env("PATH", std::env::join_paths(dirs).unwrap())
+        .arg("-C")
+        .arg(repo.path());
+    cmd.arg("--dry-run")
+        .assert()
+        .success()
+        .stdout("fix(git): handle a detached HEAD\n")
+        .stderr(predicate::str::contains("Asking codex"));
+}
+
+#[test]
+fn codex_not_signed_in_exits_4() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_codex(
+        bin.path(),
+        None,
+        "ERROR: unexpected status 401 Unauthorized: Missing bearer or basic authentication",
+    );
+
     smith_with_bin(bin.path(), repo.path())
         .args(["--dry-run", "--provider", "codex"])
         .assert()
-        .code(1)
-        .stderr(predicate::str::contains("M4"));
+        .code(4)
+        .stdout("")
+        .stderr(predicate::str::contains("codex login"));
+}
+
+#[test]
+fn codex_commits_with_yes() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_codex(bin.path(), Some("success.json"), "");
+
+    smith_committing(bin.path(), repo.path())
+        .args(["--yes", "--provider", "codex"])
+        .assert()
+        .success();
+    assert_eq!(
+        git_output(repo.path(), &["log", "-1", "--format=%B"]).trim_end(),
+        SUCCESS_MESSAGE.trim_end()
+    );
 }
 
 #[test]
@@ -284,4 +419,249 @@ fn generate_with_missing_directory_exits_2() {
         .arg(dir.path().join("missing"))
         .assert()
         .code(2);
+}
+
+/// `smith` that can commit: a fixed identity and no signing, whatever the machine's config.
+fn smith_committing(bin: &Path, repo: &Path) -> Command {
+    let mut cmd = smith_with_bin(bin, repo);
+    cmd.env("GIT_AUTHOR_NAME", "T")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "T")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
+        .env("GIT_CONFIG_VALUE_0", "false");
+    cmd
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?} failed");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+const SUCCESS_MESSAGE: &str = "feat(cart): persist cart contents across sessions\n\n\
+    Store the cart in localStorage and restore it on load so items survive a\n\
+    page refresh. Clear the stored cart after checkout.\n";
+
+#[test]
+fn yes_stages_everything_and_commits() {
+    let repo = repo_with_change();
+    std::fs::write(repo.path().join("new.txt"), "new\n").unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_committing(bin.path(), repo.path())
+        .arg("--yes")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr(predicate::str::contains("Committed "));
+
+    assert_eq!(
+        git_output(repo.path(), &["log", "-1", "--format=%B"]).trim_end(),
+        SUCCESS_MESSAGE.trim_end()
+    );
+    assert_eq!(git_output(repo.path(), &["status", "--porcelain"]), "");
+    let files = git_output(repo.path(), &["show", "--name-only", "--format="]);
+    assert!(
+        files.contains("a.txt") && files.contains("new.txt"),
+        "{files}"
+    );
+    assert!(!repo.path().join(".git/COMMITSMITH_MSG").exists());
+}
+
+#[test]
+fn yes_commits_only_what_is_staged() {
+    let repo = repo_with_change();
+    std::fs::write(repo.path().join("b.txt"), "b\n").unwrap();
+    git(repo.path(), &["add", "b.txt"]);
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_committing(bin.path(), repo.path())
+        .arg("--yes")
+        .assert()
+        .success();
+
+    let files = git_output(repo.path(), &["show", "--name-only", "--format="]);
+    assert_eq!(files.trim(), "b.txt");
+    // The unstaged change to a.txt is left alone.
+    assert_eq!(
+        git_output(repo.path(), &["status", "--porcelain"]).trim(),
+        "M a.txt"
+    );
+}
+
+#[test]
+fn yes_with_json_reports_the_commit() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    let out = smith_committing(bin.path(), repo.path())
+        .args(["--yes", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["committed"], true);
+    let head = git_output(repo.path(), &["rev-parse", "--short", "HEAD"]);
+    assert_eq!(v["commit"], head.trim());
+    assert_eq!(v["message"], SUCCESS_MESSAGE);
+}
+
+#[test]
+fn rejected_commit_exits_6_and_keeps_the_message() {
+    let repo = repo_with_change();
+    let hook = repo.path().join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_committing(bin.path(), repo.path())
+        .arg("--yes")
+        .assert()
+        .code(6)
+        .stderr(
+            predicate::str::contains("hook says no")
+                .and(predicate::str::contains("COMMITSMITH_MSG"))
+                .and(predicate::str::contains("git commit -F")),
+        );
+
+    let saved = std::fs::read_to_string(repo.path().join(".git/COMMITSMITH_MSG")).unwrap();
+    assert_eq!(saved, SUCCESS_MESSAGE);
+    assert_eq!(
+        git_output(repo.path(), &["log", "--format=%s"]).trim(),
+        "chore: start"
+    );
+}
+
+#[test]
+fn without_a_terminal_nothing_is_committed() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_committing(bin.path(), repo.path())
+        .assert()
+        .success()
+        .stdout(SUCCESS_MESSAGE)
+        .stderr(predicate::str::contains("smith --yes"));
+    assert_eq!(
+        git_output(repo.path(), &["log", "--format=%s"]).trim(),
+        "chore: start"
+    );
+}
+
+#[test]
+fn repo_config_file_and_env_apply() {
+    let repo = repo_with_change();
+    std::fs::write(
+        repo.path().join(".commitsmith.toml"),
+        "style = \"plain\"\nmodel = \"from-file\"\ninstructions = \"Always mention the ticket.\"\n",
+    )
+    .unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .env("COMMITSMITH_MODEL", "from-env")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            "Persist cart contents across sessions\n",
+        ));
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    assert!(
+        args.contains("from-env") && !args.contains("from-file"),
+        "{args}"
+    );
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("Always mention the ticket."), "{prompt}");
+    }
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("config")
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("style          = \"plain\"")
+                .and(predicate::str::contains(".commitsmith.toml"))
+                .and(predicate::str::contains("provider       = \"auto\""))
+                .and(predicate::str::contains("# default")),
+        );
+}
+
+#[test]
+fn user_config_and_bad_config() {
+    let repo = repo_with_change();
+    let cfg = tempfile::tempdir().unwrap();
+    let user = cfg.path().join("config.toml");
+    std::fs::write(&user, "provider = \"codex\"\n").unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+    fake_codex(bin.path(), Some("fenced.txt"), "");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .env("COMMITSMITH_CONFIG", &user)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Asking codex"));
+    // The command line beats the user file.
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "-p", "claude"])
+        .env("COMMITSMITH_CONFIG", &user)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Asking claude"));
+
+    std::fs::write(&user, "provider = \"gpt\"\n").unwrap();
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .env("COMMITSMITH_CONFIG", &user)
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("bad config file"));
+}
+
+#[test]
+fn secrets_stop_the_run_unless_allowed() {
+    let repo = repo_with_change();
+    let key = format!("AKIA{}", "QWERTYUIOPASDFGH");
+    std::fs::write(repo.path().join("a.txt"), format!("one\nkey = {key}\n")).unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(
+            predicate::str::contains("a.txt:2: AWS access key")
+                .and(predicate::str::contains("--no-secret-check"))
+                .and(predicate::str::contains(key.as_str()).not()),
+        );
+    assert!(!bin.path().join("args.txt").exists(), "claude was called");
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "--no-secret-check"])
+        .assert()
+        .success();
 }

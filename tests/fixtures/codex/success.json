@@ -1,0 +1,1 @@
+{"type":"feat","scope":"cart","subject":"persist cart contents across sessions","body":"Store the cart in localStorage and restore it on load so items survive a\npage refresh. Clear the stored cart after checkout.","breaking_change":null}

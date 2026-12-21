@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
 
 /// Generate a commit message for your uncommitted changes, review it, and commit.
 #[derive(Debug, Parser)]
@@ -17,29 +18,31 @@ pub struct Cli {
 pub enum Command {
     /// Check that git and the claude/codex CLIs are installed and usable.
     Doctor,
+    /// Show the settings in effect and where each one comes from.
+    Config,
 }
 
 #[derive(Debug, clap::Args)]
 pub struct GenerateArgs {
-    /// Which CLI to call.
-    #[arg(short, long, value_enum, default_value_t = ProviderChoice::Auto)]
-    pub provider: ProviderChoice,
+    /// Which CLI to call [default: auto].
+    #[arg(short, long, value_enum)]
+    pub provider: Option<ProviderChoice>,
 
     /// Model name passed through to the provider.
     #[arg(short, long)]
     pub model: Option<String>,
 
-    /// Which changes to describe.
-    #[arg(long, value_enum, default_value_t = Scope::Auto)]
-    pub scope: Scope,
+    /// Which changes to describe [default: auto].
+    #[arg(long, value_enum)]
+    pub scope: Option<Scope>,
 
     /// Stage everything before committing.
     #[arg(short, long)]
     pub all: bool,
 
-    /// Commit message style.
-    #[arg(long, value_enum, default_value_t = Style::Conventional)]
-    pub style: Style,
+    /// Commit message style [default: conventional].
+    #[arg(long, value_enum)]
+    pub style: Option<Style>,
 
     /// Extra context for the first draft.
     #[arg(long)]
@@ -61,6 +64,10 @@ pub struct GenerateArgs {
     #[arg(long)]
     pub force: bool,
 
+    /// Send the diff even if it seems to contain secrets.
+    #[arg(long)]
+    pub no_secret_check: bool,
+
     /// Run as if started in PATH.
     #[arg(short = 'C', value_name = "PATH")]
     pub directory: Option<PathBuf>,
@@ -70,21 +77,24 @@ pub struct GenerateArgs {
     pub verbose: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ProviderChoice {
     Auto,
     Claude,
     Codex,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Scope {
     Auto,
     Staged,
     All,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Style {
     Conventional,
     Plain,
@@ -104,14 +114,20 @@ mod tests {
     fn defaults() {
         let cli = Cli::parse_from(["smith"]);
         assert!(cli.command.is_none());
-        assert_eq!(cli.generate.provider, ProviderChoice::Auto);
-        assert_eq!(cli.generate.scope, Scope::Auto);
-        assert_eq!(cli.generate.style, Style::Conventional);
+        // Unset flags stay None so the config file and environment can fill them in.
+        assert_eq!(cli.generate.provider, None);
+        assert_eq!(cli.generate.scope, None);
+        assert_eq!(cli.generate.style, None);
+        let cli = Cli::parse_from(["smith", "-p", "codex", "--style", "plain"]);
+        assert_eq!(cli.generate.provider, Some(ProviderChoice::Codex));
+        assert_eq!(cli.generate.style, Some(Style::Plain));
     }
 
     #[test]
-    fn doctor_subcommand() {
+    fn subcommands() {
         let cli = Cli::parse_from(["smith", "doctor"]);
         assert!(matches!(cli.command, Some(Command::Doctor)));
+        let cli = Cli::parse_from(["smith", "config"]);
+        assert!(matches!(cli.command, Some(Command::Config)));
     }
 }

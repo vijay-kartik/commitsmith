@@ -18,6 +18,10 @@ pub struct PromptInput<'a> {
     pub recent_subjects: &'a [String],
     pub style: Style,
     pub hint: Option<&'a str>,
+    /// Language for the subject and body (`en` by default).
+    pub language: &'a str,
+    /// House rules from the `instructions` setting.
+    pub instructions: Option<&'a str>,
     /// Earlier drafts and the user's feedback on them, oldest first (used by the review loop).
     pub revisions: &'a [Revision],
 }
@@ -54,10 +58,23 @@ pub fn build(input: &PromptInput<'_>) -> String {
          - `breaking_change`: null unless the change breaks existing users (removed or renamed public API, changed defaults, changed config or CLI flags); then one sentence that says what breaks and what to do instead.\n\
          - Describe only what the diff shows. Don't invent motivation, tickets or issue numbers.\n",
     );
+    if !is_english(input.language) {
+        let _ = writeln!(
+            p,
+            "- Write `subject`, `body` and `breaking_change` in this language: {}. Keep `type` and `scope` as they are (English, lowercase).",
+            input.language.trim()
+        );
+    }
     if !input.recent_subjects.is_empty() {
         p.push_str(
             "- Match the language and conventions of the recent commit subjects below where they don't conflict with these rules.\n",
         );
+    }
+
+    if let Some(rules) = input.instructions.map(str::trim).filter(|r| !r.is_empty()) {
+        p.push_str("\n# House rules\n\nThe repository's own rules. Follow them where they don't conflict with the schema.\n\n");
+        p.push_str(rules);
+        p.push('\n');
     }
 
     p.push_str("\n# Repository\n\n");
@@ -128,6 +145,11 @@ pub fn build(input: &PromptInput<'_>) -> String {
     p
 }
 
+fn is_english(language: &str) -> bool {
+    let l = language.trim().to_ascii_lowercase();
+    l.is_empty() || l == "en" || l.starts_with("en-") || l.starts_with("en_") || l == "english"
+}
+
 /// Text added to the prompt when the first answer couldn't be used.
 pub fn retry_note(previous: &str, problem: &str) -> String {
     format!(
@@ -181,6 +203,8 @@ mod tests {
             recent_subjects: &subjects,
             style: Style::Conventional,
             hint: Some("closes the refresh bug"),
+            language: "en",
+            instructions: Some("Mention the ticket in the body."),
             revisions: &[],
         });
         assert!(p.contains("Branch: feat/cart"));
@@ -188,6 +212,9 @@ mod tests {
         assert!(p.contains("M src/cart.rs +3 -1"));
         assert!(p.contains("+fn save() {}"));
         assert!(p.contains("closes the refresh bug"));
+        assert!(p.contains("# House rules"));
+        assert!(p.contains("Mention the ticket"));
+        assert!(!p.contains("this language"));
         assert!(p.contains("only the staged changes"));
         assert!(!p.contains("first commit"));
         assert!(!p.contains("was cut"));
@@ -208,12 +235,16 @@ mod tests {
             recent_subjects: &[],
             style: Style::Plain,
             hint: None,
+            language: "de",
+            instructions: None,
             revisions: &revisions,
         });
         assert!(p.contains("first commit"));
         assert!(p.contains("was cut"));
         assert!(p.contains("capital letter"));
         assert!(p.contains("## Draft 1"));
+        assert!(p.contains("this language: de"));
+        assert!(!p.contains("# House rules"));
         assert!(p.contains("Feedback: mention the expiry"));
     }
 
