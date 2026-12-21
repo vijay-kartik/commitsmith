@@ -7,6 +7,7 @@ pub mod doctor;
 pub mod error;
 pub mod git;
 pub mod message;
+pub mod pr;
 pub mod process;
 pub mod prompt;
 pub mod provider;

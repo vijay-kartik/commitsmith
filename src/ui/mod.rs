@@ -10,7 +10,7 @@ use dialoguer::{Confirm, Input, Select};
 
 use crate::error::Error;
 use crate::git::Repo;
-use review::{Action, Ui};
+use review::{Action, Purpose, Ui};
 
 /// True when stdin, stdout and stderr are all terminals, so the menu can be shown.
 pub fn is_interactive() -> bool {
@@ -80,6 +80,7 @@ impl Spinner {
 pub struct TermUi<'a> {
     repo: &'a Repo,
     staged_files: usize,
+    purpose: Purpose,
     theme: ColorfulTheme,
 }
 
@@ -89,6 +90,17 @@ impl<'a> TermUi<'a> {
         TermUi {
             repo,
             staged_files: files,
+            purpose: Purpose::Commit,
+            theme: ColorfulTheme::default(),
+        }
+    }
+
+    /// The menu for a pull request description. `can_create` says whether gh is installed.
+    pub fn for_pr(repo: &'a Repo, can_create: bool) -> Self {
+        TermUi {
+            repo,
+            staged_files: 0,
+            purpose: Purpose::PullRequest { can_create },
             theme: ColorfulTheme::default(),
         }
     }
@@ -110,14 +122,15 @@ impl Ui for TermUi<'_> {
     }
 
     fn choose(&mut self) -> Result<Action, Error> {
-        let labels: Vec<&str> = Action::MENU.iter().map(|a| a.label()).collect();
+        let menu = Action::menu(self.purpose);
+        let labels: Vec<&str> = menu.iter().map(|a| a.label(self.purpose)).collect();
         let picked = Select::with_theme(&self.theme)
             .with_prompt("What next?")
             .items(&labels)
             .default(0)
             .interact_opt()
             .map_err(io_error)?;
-        Ok(picked.map(|i| Action::MENU[i]).unwrap_or(Action::Quit))
+        Ok(picked.map(|i| menu[i]).unwrap_or(Action::Quit))
     }
 
     fn feedback(&mut self) -> Result<Option<String>, Error> {

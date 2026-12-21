@@ -3,13 +3,15 @@ use std::process::ExitCode as StdExitCode;
 use std::time::Duration;
 
 use clap::Parser;
-use commitsmith::cli::{Cli, Command, GenerateArgs};
+use commitsmith::cli::{Cli, Command, GenerateArgs, PrArgs};
 use commitsmith::config::{Config, Layers};
 use commitsmith::doctor;
 use commitsmith::error::{Error, ExitCode};
 use commitsmith::git::commit::Committed;
 use commitsmith::git::{self, Changes, CollectOptions, Repo};
 use commitsmith::message::{self, CommitMessage};
+use commitsmith::pr::{self, PrDescription};
+use commitsmith::process;
 use commitsmith::prompt::{self, PromptInput, Revision};
 use commitsmith::provider::{self, GenerateRequest, Provider};
 use commitsmith::secrets;
@@ -22,6 +24,7 @@ fn main() -> StdExitCode {
     let result = match cli.command {
         Some(Command::Doctor) => run_doctor(),
         Some(Command::Config) => run_config(&cli.generate),
+        Some(Command::Pr(ref args)) => run_pr(args, &cli.generate),
         None => run_generate(&cli.generate),
     };
 
@@ -167,6 +170,204 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
     }
 }
 
+/// `smith pr`: describe the branch's commits as a pull request, review it, and optionally
+/// create it with gh.
+/// `top` holds the flags given before `pr`.
+fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
+    let args = pr_args.generate_args(top);
+    let repo = Repo::discover(&start_dir(&args)?)?;
+    let (layers, _) = Layers::load(Some(&repo.root))?;
+    let config = Config::resolve(&layers, &args)?;
+    let base = git::branch::find_base(&repo, pr_args.base.as_deref())?;
+    let commits = git::branch::commits(&repo, &base.merge_base)?;
+    if commits.is_empty() {
+        return Err(Error::NothingToCommit(format!(
+            "the branch has no commits that aren't on {}",
+            base.name
+        )));
+    }
+    let changes = git::changes::collect_range(
+        &repo,
+        &base.merge_base,
+        &CollectOptions {
+            max_file_bytes: config.max_file_bytes.value,
+            max_diff_bytes: config.max_diff_bytes.value,
+            exclude: config.exclude.value.clone(),
+            ..CollectOptions::default()
+        },
+    )?;
+    let template = pr::find_template(&repo.root);
+
+    eprintln!("Repo: {}", repo.describe());
+    let n = commits.len();
+    eprintln!(
+        "Into {}: {n} commit{}, {}",
+        base.name,
+        if n == 1 { "" } else { "s" },
+        changes.summary()
+    );
+    if git::branch::has_uncommitted(&repo)? {
+        eprintln!("Uncommitted changes are not part of the pull request.");
+    }
+    if let Some((path, _)) = &template {
+        eprintln!("Template: {}", path.display());
+    }
+    if args.verbose {
+        for c in &commits {
+            eprintln!("  {} {}", c.hash, c.subject);
+        }
+        eprint!("\n{}", changes.overview());
+        if changes.truncated {
+            eprintln!("(diff cut to fit the size budget)");
+        }
+        eprintln!();
+    }
+
+    let interactive = !args.yes && !args.dry_run && !args.json && ui::is_interactive();
+    if interactive {
+        ui::install_ctrlc_handler();
+    }
+
+    let provider = provider::select(config.provider.value)?;
+    if config.secret_check.value {
+        check_secrets(&changes, provider.name(), interactive)?;
+    }
+    let gh = process::locate("gh");
+    // gh takes a branch name, not a remote-tracking ref; without --base it picks the default.
+    let gh_base = pr_args
+        .base
+        .as_ref()
+        .map(|_| git::branch::branch_on_remote(&repo, &base.name));
+
+    let draft = |revisions: &[prompt::Revision], status: &str| -> Result<PrDescription, Error> {
+        let prompt = pr::build_prompt(&pr::PromptInput {
+            repo: &repo,
+            base: &base.name,
+            commits: &commits,
+            changes: &changes,
+            style: config.style.value,
+            hint: args.hint.as_deref(),
+            language: &config.language.value,
+            template: template.as_ref().map(|(_, t)| t.as_str()),
+            revisions,
+        });
+        let spinner = ui::Spinner::start(status, !args.verbose);
+        let generated = provider::generate_validated(
+            provider.as_ref(),
+            GenerateRequest {
+                repo_root: &repo.root,
+                system: pr::SYSTEM,
+                prompt,
+                schema: pr::schema(),
+                model: config.model.value.as_deref(),
+                timeout: Duration::from_secs(config.timeout_secs.value),
+                verbose: args.verbose,
+            },
+            pr::from_json,
+        );
+        spinner.finish();
+        let generated = generated?;
+        if args.verbose {
+            for d in &generated.details {
+                eprintln!("{d}");
+            }
+        }
+        Ok(generated.message)
+    };
+    let create = |d: &PrDescription| -> Result<String, Error> {
+        let gh = gh.as_deref().ok_or_else(|| {
+            Error::Usage(format!(
+                "gh was not found on PATH; install the GitHub CLI from {}, or use --dry-run to print the description",
+                pr::GH_INSTALL
+            ))
+        })?;
+        pr::create_with_gh(gh, &repo, d, gh_base.as_deref(), pr_args.draft)
+    };
+    let report = PrReport {
+        json: args.json,
+        provider: provider.name(),
+        base: &base.name,
+        commits: n,
+    };
+
+    let first = draft(&[], &format!("Asking {}…", provider.name()))?;
+
+    if args.dry_run {
+        report.print(&first, None);
+        return Ok(ExitCode::Ok);
+    }
+    if args.yes {
+        if !args.json {
+            eprintln!("\n{}\n", ui::indent(&first.render()));
+        }
+        let url = create(&first)?;
+        report.print(&first, Some(&url));
+        return Ok(ExitCode::Ok);
+    }
+    if !interactive {
+        report.print(&first, None);
+        eprintln!(
+            "\nNo pull request was created: smith only asks in a terminal. Run `smith pr --yes` to create it with gh without asking."
+        );
+        return Ok(ExitCode::Ok);
+    }
+
+    let mut term = TermUi::for_pr(&repo, gh.is_some());
+    let outcome = review::run(&mut term, first.render(), false, |history| {
+        let status = format!("Revising with {}…", provider.name());
+        Ok(draft(history, &status)?.render())
+    })?;
+    match outcome {
+        Outcome::Commit(text) => {
+            let d = PrDescription::parse(&text)
+                .ok_or_else(|| Error::Usage("the description is empty".into()))?;
+            let url = create(&d)?;
+            report.print(&d, Some(&url));
+            Ok(ExitCode::Ok)
+        }
+        Outcome::Print(text) => {
+            print!("{text}");
+            Ok(ExitCode::Ok)
+        }
+        Outcome::Quit => Err(Error::Cancelled),
+    }
+}
+
+/// How `smith pr` prints its result.
+struct PrReport<'a> {
+    json: bool,
+    provider: &'a str,
+    base: &'a str,
+    commits: usize,
+}
+
+impl PrReport<'_> {
+    /// The description on stdout (or JSON with `--json`); with `url`, the new pull
+    /// request's address instead.
+    fn print(&self, d: &PrDescription, url: Option<&str>) {
+        if self.json {
+            let out = serde_json::json!({
+                "title": d.title,
+                "body": d.body,
+                "provider": self.provider,
+                "base": self.base,
+                "commits": self.commits,
+                "created": url.is_some(),
+                "url": url,
+            });
+            println!("{out:#}");
+        } else if let Some(url) = url {
+            eprintln!("Created the pull request.");
+            if !url.is_empty() {
+                println!("{url}");
+            }
+        } else {
+            eprintln!();
+            print!("{}", d.render());
+        }
+    }
+}
+
 /// What every draft is built from.
 struct DraftContext<'a> {
     args: &'a GenerateArgs,
@@ -198,6 +399,7 @@ impl DraftContext<'_> {
             self.provider,
             GenerateRequest {
                 repo_root: &self.repo.root,
+                system: prompt::SYSTEM,
                 prompt,
                 schema: message::schema(),
                 model: config.model.value.as_deref(),

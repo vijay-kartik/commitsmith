@@ -11,7 +11,6 @@ use super::{
     GenerateRequest, Provider, ProviderError, Reply, first_line, looks_like_auth, parse_text,
 };
 use crate::process::{self, Output, TimedOut};
-use crate::prompt;
 
 pub struct Claude {
     path: PathBuf,
@@ -40,7 +39,7 @@ pub fn args(req: &GenerateRequest<'_>) -> Vec<OsString> {
         "--no-session-persistence",
         "--strict-mcp-config",
         "--system-prompt",
-        prompt::SYSTEM,
+        req.system,
     ]
     .iter()
     .map(OsString::from)
@@ -194,6 +193,7 @@ fn error_for(reason: &str) -> ProviderError {
 mod tests {
     use super::*;
     use crate::message;
+    use crate::prompt;
     use serde_json::json;
     use std::path::Path;
 
@@ -216,6 +216,7 @@ mod tests {
     fn args_have_no_newlines_and_include_model() {
         let req = GenerateRequest {
             repo_root: Path::new("."),
+            system: prompt::SYSTEM,
             prompt: "p\nq".into(),
             schema: message::schema(),
             model: Some("sonnet"),

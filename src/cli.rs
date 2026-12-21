@@ -20,6 +20,81 @@ pub enum Command {
     Doctor,
     /// Show the settings in effect and where each one comes from.
     Config,
+    /// Write a pull request title and description from the branch's commits.
+    Pr(PrArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct PrArgs {
+    /// The branch the pull request goes into [default: origin/HEAD, else main or master].
+    #[arg(short, long, value_name = "BRANCH")]
+    pub base: Option<String>,
+
+    /// Open the pull request as a draft (with gh).
+    #[arg(long)]
+    pub draft: bool,
+
+    /// Which CLI to call [default: auto].
+    #[arg(short, long, value_enum)]
+    pub provider: Option<ProviderChoice>,
+
+    /// Model name passed through to the provider.
+    #[arg(short, long)]
+    pub model: Option<String>,
+
+    /// Title style [default: conventional].
+    #[arg(long, value_enum)]
+    pub style: Option<Style>,
+
+    /// Extra context for the first draft.
+    #[arg(long)]
+    pub hint: Option<String>,
+
+    /// Create the pull request with gh from the first draft, without asking.
+    #[arg(short, long)]
+    pub yes: bool,
+
+    /// Print the title and description, never create the pull request.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Print the result as JSON (for scripts).
+    #[arg(long)]
+    pub json: bool,
+
+    /// Send the diff even if it seems to contain secrets.
+    #[arg(long)]
+    pub no_secret_check: bool,
+
+    /// Run as if started in PATH.
+    #[arg(short = 'C', value_name = "PATH")]
+    pub directory: Option<PathBuf>,
+
+    /// Show the provider commands and timings.
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+impl PrArgs {
+    /// The shared settings, in the shape the config resolver takes. `top` holds the flags
+    /// given before `pr` (as in `smith -C repo pr`); flags after `pr` win.
+    pub fn generate_args(&self, top: &GenerateArgs) -> GenerateArgs {
+        GenerateArgs {
+            provider: self.provider.or(top.provider),
+            model: self.model.clone().or_else(|| top.model.clone()),
+            scope: None,
+            all: false,
+            style: self.style.or(top.style),
+            hint: self.hint.clone().or_else(|| top.hint.clone()),
+            yes: self.yes || top.yes,
+            dry_run: self.dry_run || top.dry_run,
+            json: self.json || top.json,
+            force: false,
+            no_secret_check: self.no_secret_check || top.no_secret_check,
+            directory: self.directory.clone().or_else(|| top.directory.clone()),
+            verbose: self.verbose || top.verbose,
+        }
+    }
 }
 
 #[derive(Debug, clap::Args)]
@@ -129,5 +204,22 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Doctor)));
         let cli = Cli::parse_from(["smith", "config"]);
         assert!(matches!(cli.command, Some(Command::Config)));
+    }
+
+    #[test]
+    fn pr_subcommand() {
+        let cli = Cli::parse_from([
+            "smith", "-C", "repo", "-p", "claude", "pr", "--base", "develop", "-p", "codex",
+            "--draft",
+        ]);
+        let Some(Command::Pr(args)) = &cli.command else {
+            panic!("not pr");
+        };
+        assert_eq!(args.base.as_deref(), Some("develop"));
+        assert!(args.draft);
+        let g = args.generate_args(&cli.generate);
+        assert_eq!(g.provider, Some(ProviderChoice::Codex));
+        assert_eq!(g.directory, Some(PathBuf::from("repo")));
+        assert_eq!(g.scope, None);
     }
 }

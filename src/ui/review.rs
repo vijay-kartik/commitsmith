@@ -26,8 +26,21 @@ impl Action {
         Action::Quit,
     ];
 
-    pub fn label(self) -> &'static str {
+    /// The menu for `purpose`, in the order it is shown. The first entry is the default.
+    pub fn menu(purpose: Purpose) -> Vec<Action> {
+        Action::MENU
+            .into_iter()
+            .filter(|a| {
+                *a != Action::Commit || purpose != Purpose::PullRequest { can_create: false }
+            })
+            .collect()
+    }
+
+    pub fn label(self, purpose: Purpose) -> &'static str {
         match self {
+            Action::Commit if purpose != Purpose::Commit => {
+                "Create the pull request (gh pr create)"
+            }
             Action::Commit => "Commit",
             Action::Feedback => "Give feedback and regenerate",
             Action::Edit => "Edit in your editor",
@@ -36,6 +49,17 @@ impl Action {
             Action::Quit => "Quit",
         }
     }
+}
+
+/// What the loop is reviewing. [`Action::Commit`] is the main action either way: commit
+/// the message, or create the pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Commit,
+    /// `can_create` is false when gh isn't installed, so the menu has no create entry.
+    PullRequest {
+        can_create: bool,
+    },
 }
 
 /// Feedback added (for that one call only) when the user asks for another draft.
@@ -283,6 +307,17 @@ mod tests {
         let out = run(&mut u, "d0\n".into(), true, no_regen).unwrap();
         assert_eq!(out, Outcome::Commit("d0\n".into()));
         assert!(u.staging.is_empty());
+    }
+
+    #[test]
+    fn pull_request_menu() {
+        let with_gh = Purpose::PullRequest { can_create: true };
+        let without = Purpose::PullRequest { can_create: false };
+        assert_eq!(Action::menu(Purpose::Commit), Action::MENU);
+        assert_eq!(Action::menu(with_gh)[0], Action::Commit);
+        assert!(Action::Commit.label(with_gh).contains("gh pr create"));
+        assert_eq!(Action::menu(without)[0], Action::Feedback);
+        assert_eq!(Action::menu(without).len(), 5);
     }
 
     #[test]

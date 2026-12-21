@@ -13,7 +13,7 @@ pub const EDIT_FILE: &str = "COMMITSMITH_EDITMSG";
 /// scissors line, so a body line that starts with `#` is kept.
 pub const SCISSORS: &str = "# ------------------------ >8 ------------------------";
 
-const HELP: &str = "# Edit the commit message above, then save and close the editor.\n\
+const HELP: &str = "# Edit the text above, then save and close the editor.\n\
 # Everything from the line above down is removed.\n\
 # An empty message keeps the previous draft.\n";
 

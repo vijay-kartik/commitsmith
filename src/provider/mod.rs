@@ -22,6 +22,8 @@ pub const CODEX_INSTALL: &str = "https://github.com/openai/codex";
 
 pub struct GenerateRequest<'a> {
     pub repo_root: &'a Path,
+    /// One-line system prompt (it is passed as a command-line argument).
+    pub system: &'static str,
     pub prompt: String,
     pub schema: Value,
     pub model: Option<&'a str>,
@@ -88,25 +90,34 @@ fn select_with(
 }
 
 #[derive(Debug, Clone)]
-pub struct Generated {
-    pub message: CommitMessage,
+pub struct Generated<T = CommitMessage> {
+    pub message: T,
     pub details: Vec<String>,
     /// How many calls it took (1, or 2 after a retry).
     pub attempts: u32,
 }
 
-/// Ask the provider for a message and validate it. An answer that can't be used is sent
-/// back once with the problem; a second bad answer is an error.
+/// Ask the provider for a commit message and validate it.
 pub fn generate_message(
     provider: &dyn Provider,
     req: GenerateRequest<'_>,
 ) -> Result<Generated, Error> {
+    generate_validated(provider, req, message::from_json)
+}
+
+/// Ask the provider for an answer and check it with `validate`. An answer that can't be
+/// used is sent back once with the problem; a second bad answer is an error.
+pub fn generate_validated<T>(
+    provider: &dyn Provider,
+    req: GenerateRequest<'_>,
+    validate: impl Fn(&Value) -> Result<T, String>,
+) -> Result<Generated<T>, Error> {
     let base_prompt = req.prompt.clone();
     let mut req = req;
     let mut last_problem = String::new();
     for attempt in 1..=2 {
         let problem = match provider.generate(&req) {
-            Ok(reply) => match message::from_json(&reply.value) {
+            Ok(reply) => match validate(&reply.value) {
                 Ok(message) => {
                     return Ok(Generated {
                         message,
@@ -135,7 +146,7 @@ pub fn generate_message(
         last_problem = problem.1;
     }
     Err(Error::ProviderOutput(format!(
-        "{} returned a message that couldn't be used, twice: {last_problem}",
+        "{} returned an answer that couldn't be used, twice: {last_problem}",
         provider.name()
     )))
 }
@@ -221,6 +232,7 @@ mod tests {
     fn req() -> GenerateRequest<'static> {
         GenerateRequest {
             repo_root: Path::new("."),
+            system: prompt::SYSTEM,
             prompt: "PROMPT".into(),
             schema: message::schema(),
             model: None,
