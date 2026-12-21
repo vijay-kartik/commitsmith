@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use crate::process;
+use crate::ui::paint::Paint;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -33,25 +34,44 @@ impl Report {
         self.git.ok() && self.providers.iter().any(ToolStatus::ok)
     }
 
-    pub fn render(&self) -> String {
+    pub fn render(&self, paint: Paint) -> String {
         let mut s = String::new();
+        let any_provider = self.providers.iter().any(ToolStatus::ok);
         for t in std::iter::once(&self.git).chain(&self.providers) {
-            let mark = if t.ok() { "ok " } else { "-- " };
+            // One missing provider is fine as long as the other one works.
+            let optional = t.path.is_none() && t.name != "git" && any_provider;
+            let mark = match (t.ok(), paint.marks()) {
+                (true, true) => paint.check(),
+                (false, true) if optional => format!("{} ", paint.dim("-")),
+                (false, true) => format!("{} ", paint.red("✘")),
+                (true, false) => "ok ".to_string(),
+                (false, false) => "-- ".to_string(),
+            };
+            let name = paint.bold(format_args!("{:<7}", t.name));
             let detail = match (&t.path, &t.version, &t.problem) {
-                (None, _, _) => "not found on PATH".to_string(),
-                (Some(p), _, Some(problem)) => format!("{p} ({problem})"),
-                (Some(p), Some(v), None) => format!("{v}  [{p}]"),
+                (None, _, _) if optional => paint.dim("not found on PATH"),
+                (None, _, _) => paint.red("not found on PATH"),
+                (Some(p), _, Some(problem)) => {
+                    format!("{p} {}", paint.red(format_args!("({problem})")))
+                }
+                (Some(p), Some(v), None) => format!("{v}  {}", paint.dim(format_args!("[{p}]"))),
                 (Some(p), None, None) => p.clone(),
             };
-            let _ = writeln!(s, "{mark}{:<7}{detail}", t.name);
+            let _ = writeln!(s, "{mark}{name}{detail}");
         }
         if !self.git.ok() {
-            let _ = writeln!(s, "\ngit is required: https://git-scm.com/downloads");
-        }
-        if !self.providers.iter().any(ToolStatus::ok) {
             let _ = writeln!(
                 s,
-                "\nInstall at least one provider:\n  claude: https://code.claude.com/docs/en/setup\n  codex:  https://github.com/openai/codex"
+                "\ngit is required: {}",
+                paint.cyan("https://git-scm.com/downloads")
+            );
+        }
+        if !any_provider {
+            let _ = writeln!(
+                s,
+                "\nInstall at least one provider:\n  claude: {}\n  codex:  {}",
+                paint.cyan("https://code.claude.com/docs/en/setup"),
+                paint.cyan("https://github.com/openai/codex")
             );
         }
         s
@@ -138,7 +158,7 @@ mod tests {
             git: status("git", true),
             providers: vec![status("claude", false), status("codex", false)],
         };
-        let text = r.render();
+        let text = r.render(Paint::PLAIN);
         assert!(text.contains("claude not found on PATH"));
         assert!(text.contains("Install at least one provider"));
     }

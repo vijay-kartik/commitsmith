@@ -2,6 +2,12 @@
 
 All notable changes to Commitsmith. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- Colors in the terminal: `smith doctor`, the status lines, the draft (type, scope, subject,
+  headings), the menu and prompts, the commit result, `smith pr`, `smith config` and `--help`.
+  Piped output is unchanged, and `NO_COLOR` turns colors off.
+
 ## 0.2.0
 
 ### New

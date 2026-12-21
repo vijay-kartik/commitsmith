@@ -15,10 +15,12 @@ use commitsmith::process;
 use commitsmith::prompt::{self, PromptInput, Revision};
 use commitsmith::provider::{self, GenerateRequest, Provider};
 use commitsmith::secrets;
+use commitsmith::ui::paint::{self, Paint};
 use commitsmith::ui::review::{self, Outcome};
 use commitsmith::ui::{self, TermUi};
 
 fn main() -> StdExitCode {
+    paint::init();
     let cli = Cli::parse();
 
     let result = match cli.command {
@@ -31,7 +33,7 @@ fn main() -> StdExitCode {
     match result {
         Ok(code) => code.into(),
         Err(e) => {
-            eprintln!("smith: {e}");
+            eprintln!("{} {e}", Paint::stderr().error_prefix());
             e.exit_code().into()
         }
     }
@@ -39,7 +41,7 @@ fn main() -> StdExitCode {
 
 fn run_doctor() -> Result<ExitCode, Error> {
     let report = doctor::run();
-    print!("{}", report.render());
+    print!("{}", report.render(Paint::stdout()));
     if report.healthy() {
         Ok(ExitCode::Ok)
     } else {
@@ -66,7 +68,7 @@ fn run_config(args: &GenerateArgs) -> Result<ExitCode, Error> {
     };
     let (layers, locations) = Layers::load(repo.as_ref().map(|r| r.root.as_path()))?;
     let config = Config::resolve(&layers, args)?;
-    print!("{}", config.render(&locations));
+    print!("{}", config.render(&locations, Paint::stdout()));
     Ok(ExitCode::Ok)
 }
 
@@ -87,8 +89,9 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
     )?;
 
     // Status goes to stderr; stdout is kept for the message itself.
-    eprintln!("Repo: {}", repo.describe());
-    eprintln!("Changes: {}", changes.summary());
+    let paint = Paint::stderr();
+    eprintln!("{}Repo: {}", paint.check(), paint.repo(&repo));
+    eprintln!("{}Changes: {}", paint.check(), paint.summary(&changes));
     if args.verbose {
         eprint!("\n{}", changes.overview());
         if changes.truncated {
@@ -131,7 +134,7 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
 
     if args.yes {
         if !args.json {
-            eprintln!("\n{}\n", ui::indent(&text));
+            ui::show_draft(&text);
         }
         let committed = commit(&repo, &changes, &text)?;
         print_result(args, provider.name(), &text, Some(&first), Some(&committed));
@@ -159,11 +162,11 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
     match outcome {
         Outcome::Commit(message) => {
             let committed = commit(&repo, &changes, &message)?;
-            eprintln!("Committed {}.", committed.hash);
+            report_commit(&committed);
             Ok(ExitCode::Ok)
         }
         Outcome::Print(message) => {
-            print!("{message}");
+            print!("{}", Paint::stdout_result().message(&message));
             Ok(ExitCode::Ok)
         }
         Outcome::Quit => Err(Error::Cancelled),
@@ -198,23 +201,28 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
     )?;
     let template = pr::find_template(&repo.root);
 
-    eprintln!("Repo: {}", repo.describe());
+    let paint = Paint::stderr();
+    eprintln!("{}Repo: {}", paint.check(), paint.repo(&repo));
     let n = commits.len();
     eprintln!(
-        "Into {}: {n} commit{}, {}",
-        base.name,
+        "{}Into {}: {n} commit{}, {}",
+        paint.check(),
+        paint.magenta(&base.name),
         if n == 1 { "" } else { "s" },
-        changes.summary()
+        paint.summary(&changes)
     );
     if git::branch::has_uncommitted(&repo)? {
-        eprintln!("Uncommitted changes are not part of the pull request.");
+        eprintln!(
+            "{}Uncommitted changes are not part of the pull request.",
+            paint.warn()
+        );
     }
     if let Some((path, _)) = &template {
-        eprintln!("Template: {}", path.display());
+        eprintln!("{}Template: {}", paint.check(), paint.cyan(path.display()));
     }
     if args.verbose {
         for c in &commits {
-            eprintln!("  {} {}", c.hash, c.subject);
+            eprintln!("  {} {}", paint.yellow(&c.hash), c.subject);
         }
         eprint!("\n{}", changes.overview());
         if changes.truncated {
@@ -298,7 +306,7 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
     }
     if args.yes {
         if !args.json {
-            eprintln!("\n{}\n", ui::indent(&first.render()));
+            ui::show_draft(&first.render());
         }
         let url = create(&first)?;
         report.print(&first, Some(&url));
@@ -326,7 +334,7 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
             Ok(ExitCode::Ok)
         }
         Outcome::Print(text) => {
-            print!("{text}");
+            print!("{}", Paint::stdout_result().message(&text));
             Ok(ExitCode::Ok)
         }
         Outcome::Quit => Err(Error::Cancelled),
@@ -357,13 +365,13 @@ impl PrReport<'_> {
             });
             println!("{out:#}");
         } else if let Some(url) = url {
-            eprintln!("Created the pull request.");
+            eprintln!("{}Created the pull request.", Paint::stderr().check());
             if !url.is_empty() {
-                println!("{url}");
+                println!("{}", Paint::stdout_result().cyan(url));
             }
         } else {
             eprintln!();
-            print!("{}", d.render());
+            print!("{}", Paint::stdout_result().message(&d.render()));
         }
     }
 }
@@ -424,7 +432,12 @@ fn check_secrets(changes: &Changes, provider: &str, interactive: bool) -> Result
     if findings.is_empty() {
         return Ok(());
     }
-    eprintln!("The changes seem to contain secrets:");
+    let paint = Paint::stderr();
+    eprintln!(
+        "{}{}",
+        paint.warn(),
+        paint.bold("The changes seem to contain secrets:")
+    );
     for f in findings.iter().take(10) {
         eprintln!("  {f}");
     }
@@ -450,6 +463,15 @@ fn commit(repo: &Repo, changes: &Changes, message: &str) -> Result<Committed, Er
     git::commit::commit(repo, message)
 }
 
+fn report_commit(committed: &Committed) {
+    let paint = Paint::stderr();
+    eprintln!(
+        "{}Committed {}.",
+        paint.check(),
+        paint.yellow(&committed.hash)
+    );
+}
+
 /// Print the message on stdout (or JSON with `--json`). Status stays on stderr.
 fn print_result(
     args: &GenerateArgs,
@@ -468,9 +490,9 @@ fn print_result(
         });
         println!("{out:#}");
     } else if let Some(c) = committed {
-        eprintln!("Committed {}.", c.hash);
+        report_commit(c);
     } else {
         eprintln!();
-        print!("{text}");
+        print!("{}", Paint::stdout_result().message(text));
     }
 }

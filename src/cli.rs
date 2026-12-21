@@ -1,11 +1,20 @@
 use std::path::PathBuf;
 
+use clap::builder::styling::{AnsiColor, Styles};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
+/// Colors for `--help` and usage errors. clap drops them when the output isn't a terminal or
+/// `NO_COLOR` is set.
+const HELP_STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Yellow.on_default().bold())
+    .usage(AnsiColor::Yellow.on_default().bold())
+    .literal(AnsiColor::Cyan.on_default().bold())
+    .placeholder(AnsiColor::Magenta.on_default());
+
 /// Generate a commit message for your uncommitted changes, review it, and commit.
 #[derive(Debug, Parser)]
-#[command(name = "smith", version, about, long_about = None)]
+#[command(name = "smith", version, about, long_about = None, styles = HELP_STYLES)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
