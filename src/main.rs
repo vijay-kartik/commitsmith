@@ -4,10 +4,13 @@ use clap::Parser;
 use commitsmith::cli::{Cli, Command, GenerateArgs};
 use commitsmith::doctor;
 use commitsmith::error::{Error, ExitCode};
-use commitsmith::git::{self, CollectOptions, Repo};
-use commitsmith::message;
-use commitsmith::prompt::{self, PromptInput};
-use commitsmith::provider::{self, GenerateRequest};
+use commitsmith::git::commit::Committed;
+use commitsmith::git::{self, Changes, CollectOptions, Repo};
+use commitsmith::message::{self, CommitMessage};
+use commitsmith::prompt::{self, PromptInput, Revision};
+use commitsmith::provider::{self, GenerateRequest, Provider};
+use commitsmith::ui::review::{self, Outcome};
+use commitsmith::ui::{self, TermUi};
 
 fn main() -> StdExitCode {
     let cli = Cli::parse();
@@ -72,50 +75,134 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
 
     let provider = provider::select(args.provider)?;
     let recent = repo.recent_subjects(5)?;
-    let prompt = prompt::build(&PromptInput {
+    let ctx = DraftContext {
+        args,
         repo: &repo,
         changes: &changes,
-        recent_subjects: &recent,
-        style: args.style,
-        hint: args.hint.as_deref(),
-        revisions: &[],
-    });
+        recent: &recent,
+        provider: provider.as_ref(),
+    };
+
     eprintln!("Asking {}…", provider.name());
-    let generated = provider::generate_message(
-        provider.as_ref(),
-        GenerateRequest {
-            repo_root: &repo.root,
-            prompt,
-            schema: message::schema(),
-            model: args.model.as_deref(),
-            timeout: provider::DEFAULT_TIMEOUT,
-            verbose: args.verbose,
-        },
-    )?;
-    if args.verbose {
-        for d in &generated.details {
-            eprintln!("{d}");
-        }
+    let first = ctx.draft(&[])?;
+    let text = first.render(args.style);
+
+    if args.dry_run {
+        print_result(args, provider.name(), &text, Some(&first), None);
+        return Ok(ExitCode::Ok);
     }
 
-    let text = generated.message.render(args.style);
+    if args.yes {
+        if !args.json {
+            eprintln!("\n{}\n", ui::indent(&text));
+        }
+        let committed = commit(&repo, &changes, &text)?;
+        print_result(args, provider.name(), &text, Some(&first), Some(&committed));
+        return Ok(ExitCode::Ok);
+    }
+
+    if args.json || !ui::is_interactive() {
+        print_result(args, provider.name(), &text, Some(&first), None);
+        eprintln!(
+            "\nNothing was committed: smith only asks before committing in a terminal. Run `smith --yes` to commit without asking."
+        );
+        return Ok(ExitCode::Ok);
+    }
+
+    ui::install_ctrlc_handler();
+    let mut term = TermUi::new(&repo, changes.files.len());
+    let outcome = review::run(
+        &mut term,
+        text,
+        changes.needs_staging && !args.all,
+        |history| {
+            eprintln!("Revising with {}…", provider.name());
+            Ok(ctx.draft(history)?.render(args.style))
+        },
+    )?;
+    match outcome {
+        Outcome::Commit(message) => {
+            let committed = commit(&repo, &changes, &message)?;
+            eprintln!("Committed {}.", committed.hash);
+            Ok(ExitCode::Ok)
+        }
+        Outcome::Print(message) => {
+            print!("{message}");
+            Ok(ExitCode::Ok)
+        }
+        Outcome::Quit => Err(Error::Cancelled),
+    }
+}
+
+/// What every draft is built from.
+struct DraftContext<'a> {
+    args: &'a GenerateArgs,
+    repo: &'a Repo,
+    changes: &'a Changes,
+    recent: &'a [String],
+    provider: &'a dyn Provider,
+}
+
+impl DraftContext<'_> {
+    /// Ask the provider for a draft, given the earlier drafts and feedback.
+    fn draft(&self, revisions: &[Revision]) -> Result<CommitMessage, Error> {
+        let prompt = prompt::build(&PromptInput {
+            repo: self.repo,
+            changes: self.changes,
+            recent_subjects: self.recent,
+            style: self.args.style,
+            hint: self.args.hint.as_deref(),
+            revisions,
+        });
+        let generated = provider::generate_message(
+            self.provider,
+            GenerateRequest {
+                repo_root: &self.repo.root,
+                prompt,
+                schema: message::schema(),
+                model: self.args.model.as_deref(),
+                timeout: provider::DEFAULT_TIMEOUT,
+                verbose: self.args.verbose,
+            },
+        )?;
+        if self.args.verbose {
+            for d in &generated.details {
+                eprintln!("{d}");
+            }
+        }
+        Ok(generated.message)
+    }
+}
+
+/// Stage everything if the described changes need it, then commit.
+fn commit(repo: &Repo, changes: &Changes, message: &str) -> Result<Committed, Error> {
+    if changes.needs_staging {
+        git::commit::stage_all(repo)?;
+    }
+    git::commit::commit(repo, message)
+}
+
+/// Print the message on stdout (or JSON with `--json`). Status stays on stderr.
+fn print_result(
+    args: &GenerateArgs,
+    provider: &str,
+    text: &str,
+    fields: Option<&CommitMessage>,
+    committed: Option<&Committed>,
+) {
     if args.json {
         let out = serde_json::json!({
             "message": text,
-            "provider": provider.name(),
-            "fields": generated.message,
+            "provider": provider,
+            "fields": fields,
+            "committed": committed.is_some(),
+            "commit": committed.map(|c| c.hash.as_str()),
         });
         println!("{out:#}");
+    } else if let Some(c) = committed {
+        eprintln!("Committed {}.", c.hash);
     } else {
         eprintln!();
         print!("{text}");
     }
-
-    if !args.dry_run {
-        // The review loop and `git commit` arrive in milestone M3.
-        eprintln!(
-            "\nNothing was committed: committing arrives in milestone M3. Use `git commit -F -` to commit this message."
-        );
-    }
-    Ok(ExitCode::Ok)
 }

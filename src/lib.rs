@@ -9,3 +9,4 @@ pub mod message;
 pub mod process;
 pub mod prompt;
 pub mod provider;
+pub mod ui;

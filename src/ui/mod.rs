@@ -1,0 +1,121 @@
+//! The interactive side: the review menu, feedback prompt and editor.
+
+pub mod editor;
+pub mod review;
+
+use std::io::IsTerminal;
+
+use dialoguer::theme::ColorfulTheme;
+use dialoguer::{Confirm, Input, Select};
+
+use crate::error::Error;
+use crate::git::Repo;
+use review::{Action, Ui};
+
+/// True when stdin, stdout and stderr are all terminals, so the menu can be shown.
+pub fn is_interactive() -> bool {
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && std::io::stderr().is_terminal()
+}
+
+/// Make Ctrl-C exit with code 130 and give the cursor back, even while a menu has hidden it.
+pub fn install_ctrlc_handler() {
+    let _ = ctrlc::set_handler(|| {
+        let term = console::Term::stderr();
+        let _ = term.show_cursor();
+        let _ = term.write_line("");
+        std::process::exit(crate::error::ExitCode::Cancelled as i32);
+    });
+}
+
+/// Indent each line of `text` by two spaces, for showing a draft on the terminal.
+pub fn indent(text: &str) -> String {
+    text.lines()
+        .map(|l| {
+            if l.is_empty() {
+                String::new()
+            } else {
+                format!("  {l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The real terminal, drawn on stderr with dialoguer.
+pub struct TermUi<'a> {
+    repo: &'a Repo,
+    staged_files: usize,
+    theme: ColorfulTheme,
+}
+
+impl<'a> TermUi<'a> {
+    /// `files` is how many files would be staged if the user agrees to stage everything.
+    pub fn new(repo: &'a Repo, files: usize) -> Self {
+        TermUi {
+            repo,
+            staged_files: files,
+            theme: ColorfulTheme::default(),
+        }
+    }
+}
+
+fn io_error(e: dialoguer::Error) -> Error {
+    let dialoguer::Error::IO(e) = e;
+    if e.kind() == std::io::ErrorKind::Interrupted {
+        Error::Cancelled
+    } else {
+        Error::Other(anyhow::anyhow!("terminal error: {e}"))
+    }
+}
+
+impl Ui for TermUi<'_> {
+    fn show_draft(&mut self, draft: &str) {
+        let text = console::style(indent(draft)).bold();
+        eprintln!("\n{text}\n");
+    }
+
+    fn choose(&mut self) -> Result<Action, Error> {
+        let labels: Vec<&str> = Action::MENU.iter().map(|a| a.label()).collect();
+        let picked = Select::with_theme(&self.theme)
+            .with_prompt("What next?")
+            .items(&labels)
+            .default(0)
+            .interact_opt()
+            .map_err(io_error)?;
+        Ok(picked.map(|i| Action::MENU[i]).unwrap_or(Action::Quit))
+    }
+
+    fn feedback(&mut self) -> Result<Option<String>, Error> {
+        let text: String = Input::with_theme(&self.theme)
+            .with_prompt("Feedback (empty to go back)")
+            .allow_empty(true)
+            .interact_text()
+            .map_err(io_error)?;
+        let text = text.trim().to_string();
+        Ok((!text.is_empty()).then_some(text))
+    }
+
+    fn confirm_staging(&mut self) -> Result<bool, Error> {
+        let files = match self.staged_files {
+            1 => "the 1 changed file".to_string(),
+            n => format!("all {n} changed files"),
+        };
+        Confirm::with_theme(&self.theme)
+            .with_prompt(format!(
+                "Nothing is staged. Stage {files} (git add --all) and commit?"
+            ))
+            .default(true)
+            .interact()
+            .map_err(io_error)
+    }
+
+    fn edit(&mut self, draft: &str) -> Result<Option<String>, Error> {
+        editor::edit(self.repo, draft)
+    }
+
+    fn report(&mut self, problem: &str) {
+        eprintln!("{} {problem}", console::style("smith:").red().bold());
+    }
+}

@@ -42,6 +42,15 @@ pub enum Error {
     /// The provider failed, timed out, or returned output that couldn't be used.
     #[error("{0}")]
     ProviderOutput(String),
+    /// `git commit` failed, for example because a hook rejected it (exit 6).
+    #[error("{0}")]
+    CommitFailed(String),
+    /// The editor could not be started or failed.
+    #[error("{0}")]
+    Editor(String),
+    /// The user quit the review loop or pressed Ctrl-C (exit 130).
+    #[error("cancelled; nothing was committed")]
+    Cancelled,
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -49,13 +58,17 @@ pub enum Error {
 impl Error {
     pub fn exit_code(&self) -> ExitCode {
         match self {
-            Error::NotImplemented(_) | Error::Git(_) | Error::Other(_) => ExitCode::Failure,
+            Error::NotImplemented(_) | Error::Git(_) | Error::Editor(_) | Error::Other(_) => {
+                ExitCode::Failure
+            }
             Error::Usage(_) => ExitCode::Usage,
             Error::NotARepo(_) | Error::NothingToCommit(_) | Error::OperationInProgress(_) => {
                 ExitCode::NothingToDo
             }
             Error::ProviderUnavailable(_) => ExitCode::ProviderUnavailable,
             Error::ProviderOutput(_) => ExitCode::ProviderOutput,
+            Error::CommitFailed(_) => ExitCode::CommitFailed,
+            Error::Cancelled => ExitCode::Cancelled,
         }
     }
 }

@@ -2,6 +2,7 @@
 //! user's own git config, attributes and hooks apply exactly as they would by hand.
 
 pub mod changes;
+pub mod commit;
 pub mod repo;
 
 use std::ffi::OsStr;
@@ -29,7 +30,7 @@ impl GitOutput {
     }
 }
 
-fn git_path() -> Result<&'static Path, Error> {
+pub(crate) fn git_path() -> Result<&'static Path, Error> {
     static GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
     GIT.get_or_init(|| process::locate("git"))
         .as_deref()
@@ -122,4 +123,14 @@ pub(crate) fn bytes_to_path(bytes: &[u8]) -> PathBuf {
 pub(crate) fn trim_newline(bytes: &[u8]) -> &[u8] {
     let b = bytes.strip_suffix(b"\n").unwrap_or(bytes);
     b.strip_suffix(b"\r").unwrap_or(b)
+}
+
+/// A git config value as git resolves it for `dir`, or `None` when it isn't set.
+pub(crate) fn config_value(dir: &Path, key: &str) -> Option<String> {
+    let out = run_raw(dir, ["config", "--get", key], None).ok()?;
+    if !out.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(trim_newline(&out.stdout)).into_owned();
+    (!value.is_empty()).then_some(value)
 }

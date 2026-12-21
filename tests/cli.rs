@@ -285,3 +285,147 @@ fn generate_with_missing_directory_exits_2() {
         .assert()
         .code(2);
 }
+
+/// `smith` that can commit: a fixed identity and no signing, whatever the machine's config.
+fn smith_committing(bin: &Path, repo: &Path) -> Command {
+    let mut cmd = smith_with_bin(bin, repo);
+    cmd.env("GIT_AUTHOR_NAME", "T")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "T")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
+        .env("GIT_CONFIG_VALUE_0", "false");
+    cmd
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?} failed");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+const SUCCESS_MESSAGE: &str = "feat(cart): persist cart contents across sessions\n\n\
+    Store the cart in localStorage and restore it on load so items survive a\n\
+    page refresh. Clear the stored cart after checkout.\n";
+
+#[test]
+fn yes_stages_everything_and_commits() {
+    let repo = repo_with_change();
+    std::fs::write(repo.path().join("new.txt"), "new\n").unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_committing(bin.path(), repo.path())
+        .arg("--yes")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr(predicate::str::contains("Committed "));
+
+    assert_eq!(
+        git_output(repo.path(), &["log", "-1", "--format=%B"]).trim_end(),
+        SUCCESS_MESSAGE.trim_end()
+    );
+    assert_eq!(git_output(repo.path(), &["status", "--porcelain"]), "");
+    let files = git_output(repo.path(), &["show", "--name-only", "--format="]);
+    assert!(
+        files.contains("a.txt") && files.contains("new.txt"),
+        "{files}"
+    );
+    assert!(!repo.path().join(".git/COMMITSMITH_MSG").exists());
+}
+
+#[test]
+fn yes_commits_only_what_is_staged() {
+    let repo = repo_with_change();
+    std::fs::write(repo.path().join("b.txt"), "b\n").unwrap();
+    git(repo.path(), &["add", "b.txt"]);
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_committing(bin.path(), repo.path())
+        .arg("--yes")
+        .assert()
+        .success();
+
+    let files = git_output(repo.path(), &["show", "--name-only", "--format="]);
+    assert_eq!(files.trim(), "b.txt");
+    // The unstaged change to a.txt is left alone.
+    assert_eq!(
+        git_output(repo.path(), &["status", "--porcelain"]).trim(),
+        "M a.txt"
+    );
+}
+
+#[test]
+fn yes_with_json_reports_the_commit() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    let out = smith_committing(bin.path(), repo.path())
+        .args(["--yes", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["committed"], true);
+    let head = git_output(repo.path(), &["rev-parse", "--short", "HEAD"]);
+    assert_eq!(v["commit"], head.trim());
+    assert_eq!(v["message"], SUCCESS_MESSAGE);
+}
+
+#[test]
+fn rejected_commit_exits_6_and_keeps_the_message() {
+    let repo = repo_with_change();
+    let hook = repo.path().join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_committing(bin.path(), repo.path())
+        .arg("--yes")
+        .assert()
+        .code(6)
+        .stderr(
+            predicate::str::contains("hook says no")
+                .and(predicate::str::contains("COMMITSMITH_MSG"))
+                .and(predicate::str::contains("git commit -F")),
+        );
+
+    let saved = std::fs::read_to_string(repo.path().join(".git/COMMITSMITH_MSG")).unwrap();
+    assert_eq!(saved, SUCCESS_MESSAGE);
+    assert_eq!(
+        git_output(repo.path(), &["log", "--format=%s"]).trim(),
+        "chore: start"
+    );
+}
+
+#[test]
+fn without_a_terminal_nothing_is_committed() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_committing(bin.path(), repo.path())
+        .assert()
+        .success()
+        .stdout(SUCCESS_MESSAGE)
+        .stderr(predicate::str::contains("smith --yes"));
+    assert_eq!(
+        git_output(repo.path(), &["log", "--format=%s"]).trim(),
+        "chore: start"
+    );
+}

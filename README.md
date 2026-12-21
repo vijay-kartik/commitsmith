@@ -38,14 +38,34 @@ on your PATH, logged in.
 
 ```
 smith doctor      # check that git, claude and codex are installed
-smith --dry-run   # write a commit message for your changes and print it
+smith             # write a commit message, review it, and commit
+smith --dry-run   # only print the message
+smith --yes       # commit the first draft without asking
 smith -v          # also show the diff, the claude command, timing and cost
-smith             # generate, review and commit (the review loop and commit come in M3)
 smith --help
 ```
 
-Until M3, `smith` prints the message without committing. To commit it yourself:
-`smith --dry-run | git commit -F -`.
+## Reviewing the message
+
+In a terminal, `smith` shows the draft and asks what to do next:
+
+| Choice | What happens |
+|---|---|
+| Commit | Runs `git commit -F` with the message. Hooks and signing run as usual. |
+| Give feedback and regenerate | Asks for a line of feedback (for example "mention the expiry, shorter body") and asks for a new draft. Feedback adds up: each new draft sees every earlier draft and comment. |
+| Edit in your editor | Opens the draft in `GIT_EDITOR`, `core.editor`, `VISUAL` or `EDITOR` (else `notepad` on Windows, `vi` elsewhere). What you save is used as is. |
+| Regenerate | Asks for a different draft from the same changes. |
+| Print only | Prints the message on stdout and exits without committing. |
+| Quit | Exits with code 130 (Escape, `q` and Ctrl-C do the same). |
+
+If nothing was staged, `smith` described all your changes, so before committing it asks to stage
+them all with `git add --all` (`-a` stages without asking). If a hook or signing makes
+`git commit` fail, `smith` exits with code 6 and keeps the message in `.git/COMMITSMITH_MSG`;
+commit it later with `git commit -F .git/COMMITSMITH_MSG`.
+
+When stdin, stdout or stderr isn't a terminal (a script, a pipe, a git hook), `smith` prints the
+message and commits nothing, unless you pass `--yes`. `smith --yes --json` commits and prints
+the message and the new commit's hash as JSON.
 
 ## How the message is written
 
@@ -81,7 +101,7 @@ Your diff is sent to Anthropic through your own `claude` login; `smith` never se
 | M0 | Scaffold, CI on Linux/macOS/Windows, CLI skeleton, `smith doctor` | done |
 | M1 | Repo detection and change collection | done |
 | M2 | Claude adapter, JSON schema, parsing, validation | done |
-| M3 | Review loop, editor, commit | |
+| M3 | Review loop, editor, commit | done |
 | M4 | Codex adapter and auto-detection | |
 | M5 | Config file, `--json`, secret check, polish | |
 | M6 | Release packaging | |
