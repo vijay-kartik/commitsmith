@@ -38,6 +38,7 @@ on your PATH, logged in.
 
 ```
 smith doctor      # check that git, claude and codex are installed
+smith config      # show the settings in effect and where each comes from
 smith             # write a commit message, review it, and commit
 smith --dry-run   # only print the message
 smith --yes       # commit the first draft without asking
@@ -93,6 +94,39 @@ JSON.
 Your diff is sent to Anthropic or OpenAI through your own `claude` or `codex` login; `smith`
 never sees an API key.
 
+## Configuration
+
+Settings come from, highest first: command-line flags, the `COMMITSMITH_PROVIDER` and
+`COMMITSMITH_MODEL` environment variables, `.commitsmith.toml` in the repository root, your user
+config file, then the defaults below. The user file is `~/.config/commitsmith/config.toml` on
+Linux, `~/Library/Application Support/commitsmith/config.toml` on macOS and
+`%APPDATA%\commitsmith\config\config.toml` on Windows; set `COMMITSMITH_CONFIG` to use another
+path. `smith config` prints every setting and where it came from.
+
+```toml
+provider = "auto"          # claude | codex | auto
+model = ""                 # passed to the provider when set
+style = "conventional"     # conventional | plain
+scope = "auto"             # staged | all | auto
+language = "en"            # language for the subject and body
+timeout_secs = 120         # how long the provider may take
+max_diff_bytes = 61440     # diff budget in total
+max_file_bytes = 8192      # diff budget per file
+exclude = ["dist/**"]      # more files whose diff isn't sent (user and repo lists add up)
+instructions = ""          # house rules added to the prompt
+secret_check = true        # stop before sending a diff that looks like it has secrets
+```
+
+Unknown keys and bad values are errors (exit code 2), so typos don't go unnoticed.
+
+## Secret check
+
+Before anything is sent, `smith` looks at the added lines and file names for obvious secrets:
+private keys, AWS, GitHub, Slack, Anthropic, OpenAI, Google and Stripe keys, `.env` files, and
+`.pem`/`.key` files. It lists what it found (file and line, never the secret itself). In a
+terminal it asks before sending; otherwise it stops with exit code 2. Pass `--no-secret-check`
+or set `secret_check = false` to skip it. It's a seatbelt, not a full secret scanner.
+
 ## Which changes are described
 
 - If anything is staged, only the staged changes (that is what will be committed).
@@ -113,7 +147,7 @@ never sees an API key.
 | M2 | Claude adapter, JSON schema, parsing, validation | done |
 | M3 | Review loop, editor, commit | done |
 | M4 | Codex adapter and auto-detection | done |
-| M5 | Config file, `--json`, secret check, polish | |
+| M5 | Config file, `--json`, secret check, polish | done |
 | M6 | Release packaging | |
 
 ## License

@@ -43,6 +43,39 @@ pub fn indent(text: &str) -> String {
         .join("\n")
 }
 
+/// Ask a yes/no question on stderr.
+pub fn confirm(question: &str, default: bool) -> Result<bool, Error> {
+    Confirm::with_theme(&ColorfulTheme::default())
+        .with_prompt(question)
+        .default(default)
+        .interact()
+        .map_err(io_error)
+}
+
+/// A spinner on stderr while a provider works. Without a terminal on stderr it prints the
+/// status once instead.
+pub struct Spinner(Option<indicatif::ProgressBar>);
+
+impl Spinner {
+    pub fn start(status: &str, animate: bool) -> Spinner {
+        if animate && std::io::stderr().is_terminal() {
+            let bar = indicatif::ProgressBar::new_spinner();
+            bar.set_message(status.to_string());
+            bar.enable_steady_tick(std::time::Duration::from_millis(100));
+            Spinner(Some(bar))
+        } else {
+            eprintln!("{status}");
+            Spinner(None)
+        }
+    }
+
+    pub fn finish(self) {
+        if let Some(bar) = self.0 {
+            bar.finish_and_clear();
+        }
+    }
+}
+
 /// The real terminal, drawn on stderr with dialoguer.
 pub struct TermUi<'a> {
     repo: &'a Repo,

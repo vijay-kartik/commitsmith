@@ -21,7 +21,7 @@ fn fake_bin(dir: &Path, name: &str, output: &str) {
 
 fn smith(path_dir: &Path) -> Command {
     let mut cmd = Command::cargo_bin("smith").unwrap();
-    cmd.env("PATH", path_dir);
+    cmd.env("PATH", path_dir).env("COMMITSMITH_CONFIG", "");
     #[cfg(windows)]
     cmd.env("PATHEXT", ".COM;.EXE;.BAT;.CMD");
     cmd
@@ -122,6 +122,10 @@ fn smith_with_bin(bin: &Path, repo: &Path) -> Command {
     ));
     let mut cmd = Command::cargo_bin("smith").unwrap();
     cmd.env("PATH", std::env::join_paths(paths).unwrap())
+        // Ignore the machine's own config file and environment.
+        .env("COMMITSMITH_CONFIG", "")
+        .env_remove("COMMITSMITH_PROVIDER")
+        .env_remove("COMMITSMITH_MODEL")
         .arg("-C")
         .arg(repo);
     cmd
@@ -559,4 +563,105 @@ fn without_a_terminal_nothing_is_committed() {
         git_output(repo.path(), &["log", "--format=%s"]).trim(),
         "chore: start"
     );
+}
+
+#[test]
+fn repo_config_file_and_env_apply() {
+    let repo = repo_with_change();
+    std::fs::write(
+        repo.path().join(".commitsmith.toml"),
+        "style = \"plain\"\nmodel = \"from-file\"\ninstructions = \"Always mention the ticket.\"\n",
+    )
+    .unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .env("COMMITSMITH_MODEL", "from-env")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            "Persist cart contents across sessions\n",
+        ));
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    assert!(
+        args.contains("from-env") && !args.contains("from-file"),
+        "{args}"
+    );
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("Always mention the ticket."), "{prompt}");
+    }
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("config")
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("style          = \"plain\"")
+                .and(predicate::str::contains(".commitsmith.toml"))
+                .and(predicate::str::contains("provider       = \"auto\""))
+                .and(predicate::str::contains("# default")),
+        );
+}
+
+#[test]
+fn user_config_and_bad_config() {
+    let repo = repo_with_change();
+    let cfg = tempfile::tempdir().unwrap();
+    let user = cfg.path().join("config.toml");
+    std::fs::write(&user, "provider = \"codex\"\n").unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+    fake_codex(bin.path(), Some("fenced.txt"), "");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .env("COMMITSMITH_CONFIG", &user)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Asking codex"));
+    // The command line beats the user file.
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "-p", "claude"])
+        .env("COMMITSMITH_CONFIG", &user)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Asking claude"));
+
+    std::fs::write(&user, "provider = \"gpt\"\n").unwrap();
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .env("COMMITSMITH_CONFIG", &user)
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("bad config file"));
+}
+
+#[test]
+fn secrets_stop_the_run_unless_allowed() {
+    let repo = repo_with_change();
+    let key = format!("AKIA{}", "QWERTYUIOPASDFGH");
+    std::fs::write(repo.path().join("a.txt"), format!("one\nkey = {key}\n")).unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(
+            predicate::str::contains("a.txt:2: AWS access key")
+                .and(predicate::str::contains("--no-secret-check"))
+                .and(predicate::str::contains(key.as_str()).not()),
+        );
+    assert!(!bin.path().join("args.txt").exists(), "claude was called");
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "--no-secret-check"])
+        .assert()
+        .success();
 }
