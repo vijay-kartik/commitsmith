@@ -81,28 +81,167 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?} failed");
 }
 
-#[test]
-fn generate_collects_changes_then_stops_before_m2() {
+/// A repo with one commit and one unstaged change to `a.txt`.
+fn repo_with_change() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     git(dir.path(), &["init", "-q", "-b", "main"]);
     std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
     git(dir.path(), &["add", "-A"]);
-    git(dir.path(), &["commit", "-q", "-m", "init"]);
+    git(dir.path(), &["commit", "-q", "-m", "chore: start"]);
     std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+    dir
+}
 
-    Command::cargo_bin("smith")
-        .unwrap()
+/// Write a fake `claude` into `dir` that records its arguments (and, on Unix, its stdin)
+/// and prints the recorded reply in `tests/fixtures/claude/<reply>`.
+fn fake_claude(dir: &Path, reply: &str) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/claude")
+        .join(reply);
+    std::fs::copy(fixture, dir.join("reply.json")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("claude");
+        let script = "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$@\" > \"$d/args.txt\"\ncat > \"$d/prompt.txt\"\ncat \"$d/reply.json\"\n";
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let script = "@echo off\r\necho %* > \"%~dp0args.txt\"\r\ntype \"%~dp0reply.json\"\r\n";
+        std::fs::write(dir.join("claude.cmd"), script).unwrap();
+    }
+}
+
+/// `smith` with `bin` first on PATH, in front of the real git.
+fn smith_with_bin(bin: &Path, repo: &Path) -> Command {
+    let mut paths = vec![bin.to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let mut cmd = Command::cargo_bin("smith").unwrap();
+    cmd.env("PATH", std::env::join_paths(paths).unwrap())
         .arg("-C")
-        .arg(dir.path())
-        .arg("-v")
+        .arg(repo);
+    cmd
+}
+
+#[test]
+fn dry_run_prints_the_generated_message() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "--model", "sonnet", "--hint", "cart work"])
+        .assert()
+        .success()
+        .stdout(
+            "feat(cart): persist cart contents across sessions\n\n\
+             Store the cart in localStorage and restore it on load so items survive a\n\
+             page refresh. Clear the stored cart after checkout.\n",
+        )
+        .stderr(
+            predicate::str::contains("Changes: 1 file changed (+1 -0)")
+                .and(predicate::str::contains("Asking claude"))
+                .and(predicate::str::contains("Nothing was committed").not()),
+        );
+
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    for flag in [
+        "-p",
+        "--output-format",
+        "--json-schema",
+        "--tools",
+        "--no-session-persistence",
+        "--model",
+        "sonnet",
+    ] {
+        assert!(args.contains(flag), "{flag} missing from {args}");
+    }
+    assert!(
+        args.contains("breaking_change"),
+        "schema missing from {args}"
+    );
+
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("+two"), "{prompt}");
+        assert!(prompt.contains("- chore: start"), "{prompt}");
+        assert!(prompt.contains("cart work"), "{prompt}");
+    }
+}
+
+#[test]
+fn plain_style_and_json_output() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "--style", "plain"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            "Persist cart contents across sessions\n\n",
+        ));
+
+    let out = smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["provider"], "claude");
+    assert_eq!(v["fields"]["type"], "feat");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("feat(cart): persist")
+    );
+}
+
+#[test]
+fn without_dry_run_it_says_nothing_was_committed() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "result-text.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .assert()
+        .success()
+        .stdout("fix(git): handle a detached HEAD\n")
+        .stderr(predicate::str::contains("Nothing was committed"));
+}
+
+#[test]
+fn claude_not_signed_in_exits_4() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "not-signed-in.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .assert()
+        .code(4)
+        .stdout("")
+        .stderr(predicate::str::contains("isn't signed in"));
+}
+
+#[test]
+fn codex_is_not_built_yet() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    smith_with_bin(bin.path(), repo.path())
+        .args(["--dry-run", "--provider", "codex"])
         .assert()
         .code(1)
-        .stderr(
-            predicate::str::contains("branch: main")
-                .and(predicate::str::contains("Changes: 1 file changed (+1 -0)"))
-                .and(predicate::str::contains("+two"))
-                .and(predicate::str::contains("M2")),
-        );
+        .stderr(predicate::str::contains("M4"));
 }
 
 #[test]

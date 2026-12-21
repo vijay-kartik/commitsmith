@@ -5,4 +5,7 @@ pub mod cli;
 pub mod doctor;
 pub mod error;
 pub mod git;
+pub mod message;
 pub mod process;
+pub mod prompt;
+pub mod provider;

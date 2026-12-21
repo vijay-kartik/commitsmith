@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":false,"duration_ms":3100,"num_turns":1,"result":"```json\n{\"type\":\"fix\",\"scope\":\"git\",\"subject\":\"handle a detached HEAD\",\"body\":null,\"breaking_change\":null}\n```","session_id":"5e0f4a7b-1c2d-4e3f-8a9b-0c1d2e3f4a5b","total_cost_usd":0.004}
