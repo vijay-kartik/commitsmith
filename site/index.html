@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commitsmith: commit messages written from your diff</title>
+<meta name="description" content="smith reads your uncommitted changes, asks the Claude Code or Codex CLI for a commit message, lets you revise it in plain words, and commits.">
+<meta property="og:title" content="Commitsmith">
+<meta property="og:description" content="Commit messages written from your diff, by the AI CLI you already use.">
+<meta property="og:image" content="https://vijay-kartik.github.io/commitsmith/demo.gif">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23161a22'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='16' font-weight='700' fill='%23f2b45a' text-anchor='middle'%3E%E2%9D%AF_%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0d1016; --bg2: #131821; --card: #161b25; --line: #242b38;
+    --fg: #e6e9ef; --dim: #9aa3b2; --faint: #6b7385;
+    --accent: #f2b45a; --accent2: #ff8a4c; --green: #8fd694; --cyan: #7cc7e8; --violet: #c49bf0;
+    --mono: ui-monospace, "JetBrains Mono", "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  code, pre, kbd { font-family: var(--mono); }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  /* nav */
+  nav { position: sticky; top: 0; z-index: 10; background: rgba(13,16,22,.78); backdrop-filter: blur(10px); border-bottom: 1px solid rgba(36,43,56,.6); }
+  nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; text-decoration: none; }
+  .logo .mark { font-family: var(--mono); color: var(--accent); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 2px 7px; font-size: 14px; }
+  nav .links { display: flex; gap: 26px; align-items: center; font-size: 15px; }
+  nav .links a { color: var(--dim); text-decoration: none; }
+  nav .links a:hover { color: var(--fg); }
+  .gh { display: inline-flex; align-items: center; gap: 8px; color: var(--fg) !important; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+  .gh:hover { border-color: var(--faint); }
+  .gh svg { width: 18px; height: 18px; fill: currentColor; }
+
+  /* hero */
+  header.hero { position: relative; padding: 84px 0 40px; text-align: center; overflow: hidden; }
+  header.hero::before { content: ""; position: absolute; inset: -40% -10% auto; height: 620px; background: radial-gradient(closest-side, rgba(242,180,90,.16), transparent 70%), radial-gradient(closest-side at 70% 60%, rgba(196,155,240,.10), transparent 70%); pointer-events: none; }
+  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--dim); border: 1px solid var(--line); background: var(--bg2); border-radius: 999px; padding: 5px 14px; margin-bottom: 26px; }
+  .eyebrow b { color: var(--green); font-weight: 600; }
+  h1 { position: relative; font-size: clamp(38px, 6vw, 64px); line-height: 1.06; letter-spacing: -.035em; margin: 0 auto 20px; max-width: 820px; }
+  h1 .grad { background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lede { position: relative; font-size: 20px; color: var(--dim); max-width: 660px; margin: 0 auto 34px; }
+  .lede code { color: var(--fg); font-size: .92em; }
+
+  /* install box */
+  .install { position: relative; max-width: 700px; margin: 0 auto; text-align: left; }
+  .tabs { display: flex; gap: 4px; margin-bottom: -1px; }
+  .tab { font: 500 14px var(--sans); color: var(--dim); background: transparent; border: 1px solid transparent; border-bottom: none; border-radius: 9px 9px 0 0; padding: 8px 14px; cursor: pointer; }
+  .tab[aria-selected="true"] { color: var(--fg); background: var(--card); border-color: var(--line); }
+  .cmd { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 0 12px 12px 12px; padding: 16px 16px 16px 20px; }
+  .cmd pre { flex: 1; margin: 0; overflow-x: auto; font-size: 14.5px; color: var(--fg); white-space: pre; }
+  .cmd pre .p { color: var(--accent); user-select: none; }
+  .copy { flex: none; font: 500 13px var(--sans); color: var(--fg); background: #212836; border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+  .copy:hover { background: #2a3242; }
+  .req { font-size: 14px; color: var(--faint); margin-top: 12px; text-align: center; }
+  .req code { color: var(--dim); }
+
+  /* demo */
+  .demo { padding: 40px 0 30px; }
+  .window { max-width: 1000px; margin: 0 auto; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #272822; box-shadow: 0 40px 100px -30px rgba(0,0,0,.8), 0 0 0 1px rgba(255,255,255,.02); }
+  .titlebar { display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: #1d1f1a; border-bottom: 1px solid #33352e; }
+  .titlebar i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .titlebar span { flex: 1; text-align: center; margin-right: 52px; font: 13px var(--mono); color: #8d8f86; }
+  .window img { display: block; width: 100%; height: auto; }
+  .caption { text-align: center; font-size: 14px; color: var(--faint); margin-top: 14px; }
+
+  /* sections */
+  section { padding: 76px 0; }
+  .kicker { font: 600 13px var(--mono); color: var(--accent); letter-spacing: .08em; text-transform: uppercase; margin-bottom: 10px; }
+  h2 { font-size: clamp(28px, 4vw, 40px); letter-spacing: -.025em; line-height: 1.15; margin: 0 0 14px; }
+  .sub { color: var(--dim); max-width: 620px; margin: 0 0 44px; font-size: 18px; }
+
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; counter-reset: s; }
+  .step { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 26px 24px 24px; }
+  .step::before { counter-increment: s; content: "0" counter(s); font: 700 13px var(--mono); color: var(--accent); }
+  .step h3 { margin: 10px 0 8px; font-size: 19px; letter-spacing: -.01em; }
+  .step p { margin: 0; color: var(--dim); font-size: 15.5px; }
+  .step code { color: var(--fg); font-size: 14px; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .feat { background: var(--bg2); padding: 28px 26px; }
+  .feat .ic { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; background: var(--card); border: 1px solid var(--line); font: 700 16px var(--mono); margin-bottom: 16px; }
+  .feat h3 { margin: 0 0 8px; font-size: 17.5px; }
+  .feat p { margin: 0; color: var(--dim); font-size: 15px; }
+  .feat code { color: var(--fg); font-size: 13.5px; }
+
+  /* message example */
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: center; }
+  .msg { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 24px 26px; font: 14.5px/1.7 var(--mono); }
+  .msg .t { color: var(--accent); } .msg .s { color: var(--violet); } .msg .b { color: var(--dim); }
+  .msg .meta { color: var(--faint); font-size: 12.5px; border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 14px; }
+  ul.checks { list-style: none; padding: 0; margin: 0; }
+  ul.checks li { position: relative; padding-left: 30px; margin: 0 0 14px; color: var(--dim); }
+  ul.checks li::before { content: "✓"; position: absolute; left: 0; top: 0; color: var(--green); font-weight: 700; }
+  ul.checks b { color: var(--fg); font-weight: 600; }
+
+  /* usage */
+  .term { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px; margin: 0; overflow-x: auto; font-size: 14.5px; line-height: 1.85; }
+  .term .p { color: var(--accent); user-select: none; }
+  .term .c { color: var(--faint); }
+  .platforms { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
+  .plat { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
+  .plat h3 { margin: 0 0 6px; font-size: 16px; }
+  .plat p { margin: 0 0 12px; color: var(--dim); font-size: 14.5px; }
+  .plat pre { white-space: pre-wrap; word-break: break-all; margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 12px 14px; font-size: 12.5px; overflow-x: auto; }
+
+  /* cta + footer */
+  .cta { text-align: center; padding: 90px 0; border-top: 1px solid var(--line); background: radial-gradient(closest-side at 50% 0%, rgba(242,180,90,.10), transparent 80%); }
+  .btn { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 600; border-radius: 10px; padding: 12px 20px; }
+  .btn.primary { background: linear-gradient(90deg, var(--accent), var(--accent2)); color: #1a1206; }
+  .btn.ghost { border: 1px solid var(--line); color: var(--fg); margin-left: 10px; }
+  .btn.ghost:hover { border-color: var(--faint); }
+  .btn svg { width: 18px; height: 18px; fill: currentColor; }
+  footer { border-top: 1px solid var(--line); padding: 28px 0; color: var(--faint); font-size: 14px; }
+  footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  footer a { color: var(--dim); }
+
+  @media (max-width: 860px) {
+    .steps, .grid, .platforms, .split { grid-template-columns: minmax(0, 1fr); }
+    nav .links a:not(.gh) { display: none; }
+    section { padding: 56px 0; }
+    .btn.ghost { margin: 12px 0 0; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="logo" href="#"><span class="mark">❯_</span>Commitsmith</a>
+    <div class="links">
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a class="gh" href="https://github.com/vijay-kartik/commitsmith"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow"><b>●</b> Works with Claude Code and Codex · Linux · macOS · Windows</div>
+    <h1>Commit messages, <span class="grad">written from your diff.</span></h1>
+    <p class="lede">Run <code>smith</code> in any git repository. It reads your changes, asks the AI CLI you already use for a commit message, lets you revise it in plain words, and commits.</p>
+
+    <div class="install">
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" aria-selected="true" data-os="unix">macOS &amp; Linux</button>
+        <button class="tab" role="tab" aria-selected="false" data-os="win">Windows</button>
+        <button class="tab" role="tab" aria-selected="false" data-os="cargo">Cargo</button>
+      </div>
+      <div class="cmd">
+        <pre id="cmd"><span class="p">$ </span><span id="cmdtext">curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh</span></pre>
+        <button class="copy" id="copy">Copy</button>
+      </div>
+      <p class="req">Needs <code>git</code> and a signed-in <code>claude</code> or <code>codex</code>. No API keys.</p>
+    </div>
+  </div>
+</header>
+
+<div class="demo">
+  <div class="wrap">
+    <div class="window">
+      <div class="titlebar"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i><span>~/code/shop</span></div>
+      <img src="demo.gif" width="994" height="731" alt="A terminal session: smith doctor checks the tools, smith writes a draft commit message, the user asks it to mention the 7-day expiry, smith revises the draft, and the user commits it.">
+    </div>
+    <p class="caption">The real <code>smith</code>: draft, feedback, revised draft, commit. The model's replies are pre-recorded so the demo is repeatable.</p>
+  </div>
+</div>
+
+<section id="how">
+  <div class="wrap">
+    <div class="kicker">How it works</div>
+    <h2>From diff to commit in one command.</h2>
+    <p class="sub">No new account, no config to write. <code>smith</code> works out what you're committing and hands it to the CLI you're already signed in to.</p>
+    <div class="steps">
+      <div class="step"><h3>It reads your changes</h3><p>Staged changes if you staged any, otherwise everything. Lock files, binaries and minified files are listed by name but not sent.</p></div>
+      <div class="step"><h3>It asks Claude or Codex</h3><p><code>claude</code> runs with no tools, <code>codex</code> in a read-only sandbox. The answer comes back as checked JSON, not free text.</p></div>
+      <div class="step"><h3>You review, it commits</h3><p>Commit, give feedback in plain words, edit in your editor, or ask for another draft. Nothing is committed until you say so.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="features" style="padding-top:20px">
+  <div class="wrap">
+    <div class="kicker">Features</div>
+    <h2>Small tool. Careful defaults.</h2>
+    <p class="sub">Built in Rust as one small binary, tested on Linux, macOS and Windows.</p>
+    <div class="grid">
+      <div class="feat"><div class="ic" style="color:var(--accent)">↻</div><h3>Revise in plain words</h3><p>“Mention the expiry, shorter body.” Each new draft sees every earlier draft and comment.</p></div>
+      <div class="feat"><div class="ic" style="color:var(--violet)">{}</div><h3>Conventional Commits</h3><p><code>type(scope): subject</code> by default, or plain subject and body with <code>--style plain</code>.</p></div>
+      <div class="feat"><div class="ic" style="color:var(--green)">⛨</div><h3>Secret check first</h3><p>Private keys, cloud and API tokens and <code>.env</code> files are caught before any diff leaves your machine.</p></div>
+      <div class="feat"><div class="ic" style="color:var(--cyan)">⇄</div><h3>Claude or Codex</h3><p>Uses <code>claude</code> if it's installed, otherwise <code>codex</code>. Pick one with <code>--provider</code>, and a model with <code>--model</code>.</p></div>
+      <div class="feat"><div class="ic" style="color:var(--accent2)">⚙</div><h3>Per-repo house rules</h3><p>A <code>.commitsmith.toml</code> sets style, language, excluded paths and extra instructions for your team.</p></div>
+      <div class="feat"><div class="ic" style="color:var(--fg)">$_</div><h3>Scriptable</h3><p><code>--dry-run</code> to only print, <code>--yes</code> to commit without asking, <code>--json</code> for scripts and hooks.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap split">
+    <div>
+      <div class="kicker">The output</div>
+      <h2>Messages that read like you wrote them.</h2>
+      <ul class="checks">
+        <li><b>One-line subject, at most 72 characters.</b> Checked every time, and fixed or sent back if it doesn't fit.</li>
+        <li><b>Fits your history.</b> The prompt includes your branch and recent commit subjects.</li>
+        <li><b>Your hooks still run.</b> <code>smith</code> calls <code>git commit</code>, so hooks and signing work as usual.</li>
+      </ul>
+    </div>
+    <div class="msg">
+      <div class="meta">$ git log -1</div>
+      <div><span class="t">feat</span>(<span class="s">cart</span>): persist cart contents across sessions</div>
+      <br>
+      <div class="b">Save the cart to localStorage and restore it on load. Saved carts expire after 7 days and are cleared after checkout.</div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <div class="kicker">Get started</div>
+    <h2>Install in a few seconds.</h2>
+    <p class="sub">The install scripts fetch the right binary from the latest release, check its SHA-256, and put <code>smith</code> on your PATH.</p>
+    <div class="platforms">
+      <div class="plat"><h3>macOS &amp; Linux</h3><p>Apple Silicon, Intel, x86_64 and ARM64.</p><pre>curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh</pre></div>
+      <div class="plat"><h3>Windows</h3><p>PowerShell, x64.</p><pre>irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex</pre></div>
+      <div class="plat"><h3>From source</h3><p>Any platform with Rust 1.85 or later.</p><pre>cargo install --git https://github.com/vijay-kartik/commitsmith</pre></div>
+    </div>
+    <pre class="term" style="margin-top:18px"><span class="p">$ </span>smith doctor      <span class="c"># check that git, claude and codex are found</span>
+<span class="p">$ </span>smith             <span class="c"># write a message, review it, commit</span>
+<span class="p">$ </span>smith --dry-run   <span class="c"># only print the message</span>
+<span class="p">$ </span>smith --yes       <span class="c"># commit the first draft without asking</span>
+<span class="p">$ </span>smith config      <span class="c"># show the settings in effect and where they come from</span></pre>
+  </div>
+</section>
+
+<div class="cta">
+  <div class="wrap">
+    <h2>Stop writing “fix stuff”.</h2>
+    <p class="sub" style="margin:0 auto 30px">Free and open source under the MIT license.</p>
+    <a class="btn primary" href="#install">Install smith</a>
+    <a class="btn ghost" href="https://github.com/vijay-kartik/commitsmith"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Star on GitHub</a>
+  </div>
+</div>
+
+<footer>
+  <div class="wrap">
+    <span>Commitsmith · MIT license</span>
+    <span><a href="https://github.com/vijay-kartik/commitsmith">GitHub</a> · <a href="https://github.com/vijay-kartik/commitsmith/releases">Releases</a> · <a href="https://github.com/vijay-kartik/commitsmith/issues">Issues</a></span>
+  </div>
+</footer>
+
+<script>
+  const cmds = {
+    unix: "curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh",
+    win: "irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex",
+    cargo: "cargo install --git https://github.com/vijay-kartik/commitsmith"
+  };
+  const text = document.getElementById("cmdtext");
+  const prompt = document.querySelector("#cmd .p");
+  const tabs = document.querySelectorAll(".tab");
+  function pick(os) {
+    tabs.forEach(t => t.setAttribute("aria-selected", String(t.dataset.os === os)));
+    text.textContent = cmds[os];
+    prompt.textContent = os === "win" ? "PS> " : "$ ";
+  }
+  tabs.forEach(t => t.addEventListener("click", () => pick(t.dataset.os)));
+  if (/Win/.test(navigator.platform || navigator.userAgent)) pick("win");
+  const btn = document.getElementById("copy");
+  btn.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(text.textContent); btn.textContent = "Copied"; }
+    catch { btn.textContent = "Select and copy"; }
+    setTimeout(() => btn.textContent = "Copy", 1600);
+  });
+</script>
+</body>
+</html>

@@ -3,6 +3,8 @@
 [![CI](https://github.com/vijay-kartik/commitsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/vijay-kartik/commitsmith/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+**Website: [vijay-kartik.github.io/commitsmith](https://vijay-kartik.github.io/commitsmith/)**
+
 **Commit messages written from your diff, by the AI CLI you already use.**
 
 `smith` reads the uncommitted changes in your git repository, asks the
