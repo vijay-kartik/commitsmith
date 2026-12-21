@@ -1,15 +1,18 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode as StdExitCode;
 use std::time::Duration;
 
 use clap::Parser;
-use commitsmith::cli::{Cli, Command, GenerateArgs, PrArgs, Style};
+use commitsmith::cli::{
+    Cli, Command, GenerateArgs, HookCommand, HookRunArgs, PrArgs, Scope, Style,
+};
 use commitsmith::config::{Config, Layers};
 use commitsmith::convention::{Convention, HISTORY};
 use commitsmith::doctor;
 use commitsmith::error::{Error, ExitCode};
 use commitsmith::git::commit::Committed;
 use commitsmith::git::{self, Changes, CollectOptions, Repo};
+use commitsmith::hook::{self, Installed};
 use commitsmith::message::{self, CommitMessage};
 use commitsmith::pr::{self, PrDescription};
 use commitsmith::process;
@@ -28,6 +31,9 @@ fn main() -> StdExitCode {
         Some(Command::Doctor) => run_doctor(),
         Some(Command::Config) => run_config(&cli.generate),
         Some(Command::Pr(ref args)) => run_pr(args, &cli.generate),
+        Some(Command::Hook(HookCommand::Install { edit })) => run_hook_install(edit, &cli.generate),
+        Some(Command::Hook(HookCommand::Uninstall)) => run_hook_uninstall(&cli.generate),
+        Some(Command::Hook(HookCommand::Run(ref args))) => run_hook(args, &cli.generate),
         None => run_generate(&cli.generate),
     };
 
@@ -346,6 +352,125 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
     }
 }
 
+fn run_hook_install(edit: bool, args: &GenerateArgs) -> Result<ExitCode, Error> {
+    let repo = Repo::discover(&start_dir(args)?)?;
+    let paint = Paint::stderr();
+    match hook::install(&repo, edit)? {
+        Installed::New(path) => {
+            eprintln!("{}Installed {}", paint.check(), paint.cyan(path.display()))
+        }
+        Installed::Already(path) => eprintln!(
+            "{}Already installed: {}",
+            paint.check(),
+            paint.cyan(path.display())
+        ),
+    }
+    let effect = if edit {
+        "opens your editor with a drafted message"
+    } else {
+        "drafts the message and commits with it, without opening your editor"
+    };
+    eprintln!("A plain `git commit` here now {effect}. `smith hook uninstall` turns this off.");
+    if !edit && std::env::var_os("GIT_EDITOR").is_some() {
+        eprintln!(
+            "{}GIT_EDITOR is set and overrides the repository's settings, so your editor will still open.",
+            paint.warn()
+        );
+    }
+    if process::locate("smith").is_none() {
+        eprintln!(
+            "{}smith is not on your PATH, so the hook can't find it yet.",
+            paint.warn()
+        );
+    }
+    Ok(ExitCode::Ok)
+}
+
+fn run_hook_uninstall(args: &GenerateArgs) -> Result<ExitCode, Error> {
+    let repo = Repo::discover(&start_dir(args)?)?;
+    let paint = Paint::stderr();
+    match hook::uninstall(&repo)? {
+        Some(path) => eprintln!("{}Removed {}", paint.check(), paint.cyan(path.display())),
+        None => eprintln!("{}The hook is not installed.", paint.check()),
+    }
+    Ok(ExitCode::Ok)
+}
+
+/// `smith hook run`, called by git. A failing hook would stop the commit, so problems are only
+/// reported and the editor opens with git's usual empty message.
+fn run_hook(hook_args: &HookRunArgs, args: &GenerateArgs) -> Result<ExitCode, Error> {
+    // Left behind when another editor was used.
+    let _ = std::fs::remove_file(hook::draft_path(&hook_args.file));
+    if !hook::wants_draft(hook_args.source.as_deref()) {
+        return Ok(ExitCode::Ok);
+    }
+    if let Err(e) = draft_into(&hook_args.file, args) {
+        eprintln!("{} no drafted message: {e}", Paint::stderr().error_prefix());
+    }
+    Ok(ExitCode::Ok)
+}
+
+/// Write a draft for the staged changes into git's message file, if it has no message yet.
+fn draft_into(file: &Path, args: &GenerateArgs) -> Result<(), Error> {
+    let io = |e: std::io::Error| Error::Other(anyhow::anyhow!("{}: {e}", file.display()));
+    let repo = Repo::discover(&start_dir(args)?)?;
+    if repo.operation_in_progress().is_some() {
+        return Ok(());
+    }
+    let before = std::fs::read(file).map_err(io)?;
+    let comment = hook::comment_prefix(&repo);
+    if hook::has_text(&before, &comment) {
+        return Ok(());
+    }
+    let (layers, _) = Layers::load(Some(&repo.root))?;
+    let config = Config::resolve(&layers, args)?;
+    let collected = git::changes::collect(
+        &repo,
+        &CollectOptions {
+            // Whatever `scope` says, git commits what is in the index it gave the hook.
+            scope: Scope::Staged,
+            stage_all: false,
+            max_file_bytes: config.max_file_bytes.value,
+            max_diff_bytes: config.max_diff_bytes.value,
+            exclude: config.exclude.value.clone(),
+        },
+    );
+    let changes = match collected {
+        Ok(c) => c,
+        // `git commit --allow-empty`.
+        Err(Error::NothingToCommit(_)) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if config.secret_check.value && report_secrets(&changes) {
+        return Err(Error::Usage(
+            "the diff was not sent. If these aren't secrets, use `smith --no-secret-check` for this commit, or `exclude` or `secret_check` in the config".into(),
+        ));
+    }
+
+    let (convention, recent) = conventions(&repo, config.style.value)?;
+    let provider = provider::select(config.provider.value)?;
+    ui::install_ctrlc_handler();
+    let ctx = DraftContext {
+        args,
+        config: &config,
+        repo: &repo,
+        changes: &changes,
+        convention: &convention,
+        recent: &recent,
+        provider: provider.as_ref(),
+    };
+    let status = format!("Drafting a commit message with {}…", provider.name());
+    let text = ctx.draft(&[], &status)?.render(&convention);
+    let mut contents = hook::insert(&before, &text, &comment, provider.name());
+    if hook::commits_draft(&repo) {
+        contents = hook::message_only(&contents, &comment);
+        ui::show_draft(&String::from_utf8_lossy(&contents));
+        // If this fails, the editor opens with the draft.
+        let _ = std::fs::write(hook::draft_path(file), &contents);
+    }
+    std::fs::write(file, contents).map_err(io)
+}
+
 /// How `smith pr` prints its result.
 struct PrReport<'a> {
     json: bool,
@@ -468,9 +593,25 @@ fn show_convention(convention: &Convention, style: Style) {
 
 /// Stop before sending a diff that seems to contain secrets, unless the user says so.
 fn check_secrets(changes: &Changes, provider: &str, interactive: bool) -> Result<(), Error> {
+    if !report_secrets(changes) {
+        return Ok(());
+    }
+    if interactive && ui::confirm(&format!("Send the diff to {provider} anyway?"), false)? {
+        return Ok(());
+    }
+    if interactive {
+        return Err(Error::Cancelled);
+    }
+    Err(Error::Usage(format!(
+        "not sending the diff to {provider}. Remove the secrets, exclude the files (`exclude` in the config), or pass --no-secret-check"
+    )))
+}
+
+/// List what looks like secrets in the changes. False when there is nothing.
+fn report_secrets(changes: &Changes) -> bool {
     let findings = secrets::scan(changes);
     if findings.is_empty() {
-        return Ok(());
+        return false;
     }
     let paint = Paint::stderr();
     eprintln!(
@@ -484,15 +625,7 @@ fn check_secrets(changes: &Changes, provider: &str, interactive: bool) -> Result
     if findings.len() > 10 {
         eprintln!("  ...and {} more", findings.len() - 10);
     }
-    if interactive && ui::confirm(&format!("Send the diff to {provider} anyway?"), false)? {
-        return Ok(());
-    }
-    if interactive {
-        return Err(Error::Cancelled);
-    }
-    Err(Error::Usage(format!(
-        "not sending the diff to {provider}. Remove the secrets, exclude the files (`exclude` in the config), or pass --no-secret-check"
-    )))
+    true
 }
 
 /// Stage everything if the described changes need it, then commit.

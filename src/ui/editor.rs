@@ -22,7 +22,7 @@ const DEFAULT_EDITOR: &str = if cfg!(windows) { "notepad" } else { "vi" };
 /// Pick the editor the way git does: `GIT_EDITOR`, `core.editor`, `VISUAL`, `EDITOR`,
 /// then `notepad` on Windows or `vi` elsewhere.
 pub fn resolve(repo: &Repo) -> String {
-    let core_editor = crate::git::config_value(&repo.root, "core.editor");
+    let core_editor = crate::hook::user_core_editor(repo);
     resolve_with(|k| std::env::var(k).ok(), core_editor)
 }
 

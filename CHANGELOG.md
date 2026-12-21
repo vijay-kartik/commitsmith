@@ -4,6 +4,9 @@ All notable changes to Commitsmith. Versions follow [Semantic Versioning](https:
 
 ## Unreleased
 
+- `smith hook install` adds a `prepare-commit-msg` hook, so a plain `git commit` drafts a
+  message and commits with it, without opening the editor (`--edit` opens each draft first). Commits that already have a message are left alone, and a failed draft
+  never blocks the commit. `COMMITSMITH_HOOK=0` skips it once; `smith hook uninstall` removes it.
 - `--style repo` (or `style = "repo"` in the config) learns the repository's style from its last 20
   commits and matches it: Conventional Commits, `area: subject` or plain sentences, scopes, tense,
   capitals, issue references and whether commits have bodies. A `Style:` line says what it found,
