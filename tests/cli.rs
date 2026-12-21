@@ -264,15 +264,17 @@ echo "codex fake done" >&2
     }
     #[cfg(windows)]
     {
+        // `shift` also shifts %0, so the script's folder is saved first.
         let script = "@echo off\r\n\
-            echo %* > \"%~dp0args.txt\"\r\n\
-            if not exist \"%~dp0reply.txt\" (\r\n\
-              type \"%~dp0fail.txt\" 1>&2\r\n\
+            set \"d=%~dp0\"\r\n\
+            echo %* > \"%d%args.txt\"\r\n\
+            if not exist \"%d%reply.txt\" (\r\n\
+              type \"%d%fail.txt\" 1>&2\r\n\
               exit /b 1\r\n\
             )\r\n\
             :loop\r\n\
             if \"%~1\"==\"\" goto done\r\n\
-            if \"%~1\"==\"--output-last-message\" copy /y \"%~dp0reply.txt\" \"%~2\" >nul\r\n\
+            if \"%~1\"==\"--output-last-message\" copy /y \"%d%reply.txt\" \"%~2\" >nul\r\n\
             shift\r\n\
             goto loop\r\n\
             :done\r\n";
