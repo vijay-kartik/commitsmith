@@ -38,10 +38,30 @@ on your PATH, logged in.
 
 ```
 smith doctor      # check that git, claude and codex are installed
-smith -v          # show the repo, the changes and the diff that will be sent (M1)
-smith             # generate, review and commit (coming in M2-M3)
+smith --dry-run   # write a commit message for your changes and print it
+smith -v          # also show the diff, the claude command, timing and cost
+smith             # generate, review and commit (the review loop and commit come in M3)
 smith --help
 ```
+
+Until M3, `smith` prints the message without committing. To commit it yourself:
+`smith --dry-run | git commit -F -`.
+
+## How the message is written
+
+`smith` sends a prompt (instructions, branch, the last 5 commit subjects, the file list and the
+diff) to `claude -p` on stdin, with no tools, no MCP servers and no saved session. Claude must
+answer with JSON matching a schema (`type`, `scope`, `subject`, `body`, `breaking_change`).
+`smith` checks it: the subject must be one line of at most 72 characters; a trailing period, a
+repeated `type(scope):` prefix and long body lines are fixed automatically. An answer that still
+doesn't fit is sent back once with the problem, then `smith` gives up with exit code 5.
+
+`--style conventional` (the default) renders `type(scope)!: subject`, the body, and a
+`BREAKING CHANGE:` footer. `--style plain` renders only the subject and body. `--hint` adds your
+own context, `--model` picks the Claude model, and `--json` prints the message and its fields as
+JSON.
+
+Your diff is sent to Anthropic through your own `claude` login; `smith` never sees an API key.
 
 ## Which changes are described
 
@@ -60,7 +80,7 @@ smith --help
 |---|---|---|
 | M0 | Scaffold, CI on Linux/macOS/Windows, CLI skeleton, `smith doctor` | done |
 | M1 | Repo detection and change collection | done |
-| M2 | Claude adapter, JSON schema, parsing, validation | |
+| M2 | Claude adapter, JSON schema, parsing, validation | done |
 | M3 | Review loop, editor, commit | |
 | M4 | Codex adapter and auto-detection | |
 | M5 | Config file, `--json`, secret check, polish | |

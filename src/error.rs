@@ -39,6 +39,9 @@ pub enum Error {
     Git(String),
     #[error("{0}")]
     ProviderUnavailable(String),
+    /// The provider failed, timed out, or returned output that couldn't be used.
+    #[error("{0}")]
+    ProviderOutput(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -52,6 +55,7 @@ impl Error {
                 ExitCode::NothingToDo
             }
             Error::ProviderUnavailable(_) => ExitCode::ProviderUnavailable,
+            Error::ProviderOutput(_) => ExitCode::ProviderOutput,
         }
     }
 }

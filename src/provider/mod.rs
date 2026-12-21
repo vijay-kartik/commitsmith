@@ -1,0 +1,268 @@
+//! The provider layer: picking a CLI, asking it for a message, and checking the answer.
+
+pub mod claude;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::cli::ProviderChoice;
+use crate::error::Error;
+use crate::message::{self, CommitMessage};
+use crate::process;
+use crate::prompt;
+
+/// How long a provider may take before it is killed.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub const CLAUDE_INSTALL: &str = "https://code.claude.com/docs/en/setup";
+pub const CODEX_INSTALL: &str = "https://github.com/openai/codex";
+
+pub struct GenerateRequest<'a> {
+    pub repo_root: &'a Path,
+    pub prompt: String,
+    pub schema: Value,
+    pub model: Option<&'a str>,
+    pub timeout: Duration,
+    /// Print the command line and timings to stderr.
+    pub verbose: bool,
+}
+
+/// What a provider returned, before validation.
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub value: Value,
+    /// Extra details for `--verbose`, such as cost and session id.
+    pub details: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum ProviderError {
+    /// The CLI is missing or not signed in (exit 4).
+    Unavailable(String),
+    /// The CLI failed or timed out (exit 5). Not retried.
+    Failed(String),
+    /// The CLI answered, but not with a usable JSON object. Retried once.
+    BadOutput { raw: String, problem: String },
+}
+
+pub trait Provider {
+    fn name(&self) -> &'static str;
+    fn generate(&self, req: &GenerateRequest<'_>) -> Result<Reply, ProviderError>;
+}
+
+/// Pick the provider: `--provider` if given, otherwise the first of claude and codex on PATH.
+pub fn select(choice: ProviderChoice) -> Result<Box<dyn Provider>, Error> {
+    select_with(choice, process::locate)
+}
+
+fn select_with(
+    choice: ProviderChoice,
+    locate: impl Fn(&str) -> Option<PathBuf>,
+) -> Result<Box<dyn Provider>, Error> {
+    let codex_not_built = || {
+        Error::NotImplemented(
+            "the codex provider isn't built yet (milestone M4); install claude or use --provider claude",
+        )
+    };
+    match choice {
+        ProviderChoice::Claude => match locate("claude") {
+            Some(path) => Ok(Box::new(claude::Claude::new(path))),
+            None => Err(Error::ProviderUnavailable(format!(
+                "claude was not found on PATH; install it from {CLAUDE_INSTALL}"
+            ))),
+        },
+        ProviderChoice::Codex => Err(codex_not_built()),
+        ProviderChoice::Auto => {
+            if let Some(path) = locate("claude") {
+                Ok(Box::new(claude::Claude::new(path)))
+            } else if locate("codex").is_some() {
+                Err(codex_not_built())
+            } else {
+                Err(Error::ProviderUnavailable(format!(
+                    "neither claude nor codex was found on PATH; install one:\n  claude: {CLAUDE_INSTALL}\n  codex:  {CODEX_INSTALL}"
+                )))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Generated {
+    pub message: CommitMessage,
+    pub details: Vec<String>,
+    /// How many calls it took (1, or 2 after a retry).
+    pub attempts: u32,
+}
+
+/// Ask the provider for a message and validate it. An answer that can't be used is sent
+/// back once with the problem; a second bad answer is an error.
+pub fn generate_message(
+    provider: &dyn Provider,
+    req: GenerateRequest<'_>,
+) -> Result<Generated, Error> {
+    let base_prompt = req.prompt.clone();
+    let mut req = req;
+    let mut last_problem = String::new();
+    for attempt in 1..=2 {
+        let problem = match provider.generate(&req) {
+            Ok(reply) => match message::from_json(&reply.value) {
+                Ok(message) => {
+                    return Ok(Generated {
+                        message,
+                        details: reply.details,
+                        attempts: attempt,
+                    });
+                }
+                Err(problem) => (reply.value.to_string(), problem),
+            },
+            Err(ProviderError::BadOutput { raw, problem }) => (raw, problem),
+            Err(ProviderError::Unavailable(m)) => return Err(Error::ProviderUnavailable(m)),
+            Err(ProviderError::Failed(m)) => return Err(Error::ProviderOutput(m)),
+        };
+        if req.verbose {
+            eprintln!(
+                "{} gave an unusable answer ({}){}",
+                provider.name(),
+                problem.1,
+                if attempt == 1 { "; asking again" } else { "" }
+            );
+        }
+        req.prompt = format!(
+            "{base_prompt}{}",
+            prompt::retry_note(&problem.0, &problem.1)
+        );
+        last_problem = problem.1;
+    }
+    Err(Error::ProviderOutput(format!(
+        "{} returned a message that couldn't be used, twice: {last_problem}",
+        provider.name()
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::cell::RefCell;
+
+    struct Scripted {
+        replies: RefCell<Vec<Result<Reply, ProviderError>>>,
+        prompts: RefCell<Vec<String>>,
+    }
+
+    impl Scripted {
+        fn new(mut replies: Vec<Result<Reply, ProviderError>>) -> Self {
+            replies.reverse();
+            Scripted {
+                replies: RefCell::new(replies),
+                prompts: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Provider for Scripted {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+        fn generate(&self, req: &GenerateRequest<'_>) -> Result<Reply, ProviderError> {
+            self.prompts.borrow_mut().push(req.prompt.clone());
+            self.replies.borrow_mut().pop().expect("no more replies")
+        }
+    }
+
+    fn ok(v: Value) -> Result<Reply, ProviderError> {
+        Ok(Reply {
+            value: v,
+            details: vec![],
+        })
+    }
+
+    fn good() -> Value {
+        json!({"type":"fix","scope":null,"subject":"fix it","body":null,"breaking_change":null})
+    }
+
+    fn req() -> GenerateRequest<'static> {
+        GenerateRequest {
+            repo_root: Path::new("."),
+            prompt: "PROMPT".into(),
+            schema: message::schema(),
+            model: None,
+            timeout: DEFAULT_TIMEOUT,
+            verbose: false,
+        }
+    }
+
+    #[test]
+    fn first_answer_used() {
+        let p = Scripted::new(vec![ok(good())]);
+        let g = generate_message(&p, req()).unwrap();
+        assert_eq!(g.message.subject, "fix it");
+        assert_eq!(g.attempts, 1);
+    }
+
+    #[test]
+    fn bad_answer_is_retried_with_the_problem() {
+        let p = Scripted::new(vec![ok(json!({"type": "nope"})), ok(good())]);
+        let g = generate_message(&p, req()).unwrap();
+        assert_eq!(g.attempts, 2);
+        let prompts = p.prompts.borrow();
+        assert_eq!(prompts[0], "PROMPT");
+        assert!(prompts[1].starts_with("PROMPT"));
+        assert!(prompts[1].contains("previous answer was rejected"));
+        assert!(prompts[1].contains("\"nope\""));
+    }
+
+    #[test]
+    fn two_bad_answers_fail_with_exit_5() {
+        let p = Scripted::new(vec![
+            Err(ProviderError::BadOutput {
+                raw: "hello".into(),
+                problem: "not JSON".into(),
+            }),
+            ok(json!({"type":"fix","scope":null,"subject":"","body":null,"breaking_change":null})),
+        ]);
+        let e = generate_message(&p, req()).unwrap_err();
+        assert!(matches!(e, Error::ProviderOutput(_)));
+        assert!(e.to_string().contains("subject is empty"));
+    }
+
+    #[test]
+    fn failures_are_not_retried() {
+        let p = Scripted::new(vec![Err(ProviderError::Unavailable("log in".into()))]);
+        let e = generate_message(&p, req()).unwrap_err();
+        assert_eq!(e.exit_code(), crate::error::ExitCode::ProviderUnavailable);
+        let p = Scripted::new(vec![Err(ProviderError::Failed("boom".into()))]);
+        let e = generate_message(&p, req()).unwrap_err();
+        assert_eq!(e.exit_code(), crate::error::ExitCode::ProviderOutput);
+    }
+
+    #[test]
+    fn selection() {
+        let none = |_: &str| None;
+        let both = |n: &str| Some(PathBuf::from(format!("/bin/{n}")));
+        let codex_only = |n: &str| (n == "codex").then(|| PathBuf::from("/bin/codex"));
+
+        assert_eq!(
+            select_with(ProviderChoice::Auto, both).unwrap().name(),
+            "claude"
+        );
+        assert!(matches!(
+            select_with(ProviderChoice::Auto, none),
+            Err(Error::ProviderUnavailable(_))
+        ));
+        assert!(matches!(
+            select_with(ProviderChoice::Auto, codex_only),
+            Err(Error::NotImplemented(_))
+        ));
+        assert!(matches!(
+            select_with(ProviderChoice::Claude, codex_only),
+            Err(Error::ProviderUnavailable(_))
+        ));
+        assert!(matches!(
+            select_with(ProviderChoice::Codex, both),
+            Err(Error::NotImplemented(_))
+        ));
+    }
+}
