@@ -1,6 +1,7 @@
 //! Talking to git. Commitsmith runs the `git` command rather than linking libgit2, so the
 //! user's own git config, attributes and hooks apply exactly as they would by hand.
 
+pub mod branch;
 pub mod changes;
 pub mod commit;
 pub mod repo;

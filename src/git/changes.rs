@@ -76,6 +76,8 @@ pub enum Source {
     Staged,
     /// Everything in the working tree, including untracked files.
     All,
+    /// What the current branch changed since it left its base (for `smith pr`).
+    Branch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +175,7 @@ impl Changes {
                     format!("{n} {files} changed")
                 }
             }
+            Source::Branch => format!("{n} {files} changed on the branch"),
         };
         format!("{what} (+{} -{})", self.additions(), self.deletions())
     }
@@ -241,6 +244,7 @@ pub fn collect(repo: &Repo, opts: &CollectOptions) -> Result<Changes, Error> {
         Source::Staged => "--cached".into(),
         Source::All if repo.has_commits => "HEAD".into(),
         Source::All => empty_tree(root)?.into(),
+        Source::Branch => unreachable!("collect_range describes branches"),
     };
 
     let mut raw = tracked_changes(root, &base)?;
@@ -260,9 +264,34 @@ pub fn collect(repo: &Repo, opts: &CollectOptions) -> Result<Changes, Error> {
         ));
     }
 
+    Ok(fit(raw, source, needs_staging, &excludes, opts))
+}
+
+/// Collect what the current branch changed since `from` (a commit, usually the merge base
+/// with the branch the pull request will go into). Only committed changes count.
+pub fn collect_range(repo: &Repo, from: &str, opts: &CollectOptions) -> Result<Changes, Error> {
+    let excludes = build_excludes(&opts.exclude)?;
+    let range: OsString = format!("{from}..HEAD").into();
+    let raw = tracked_changes(&repo.root, &range)?;
+    if raw.is_empty() {
+        return Err(Error::NothingToCommit(
+            "the branch's commits don't change any files".into(),
+        ));
+    }
+    Ok(fit(raw, Source::Branch, false, &excludes, opts))
+}
+
+/// Leave out the files that shouldn't be shown and cut the rest to the size budget.
+fn fit(
+    mut raw: Vec<RawFile>,
+    source: Source,
+    needs_staging: bool,
+    excludes: &GlobSet,
+    opts: &CollectOptions,
+) -> Changes {
     for f in &mut raw {
         if f.change.omitted.is_none() {
-            f.change.omitted = classify(&f.change.path, &excludes);
+            f.change.omitted = classify(&f.change.path, excludes);
         }
     }
 
@@ -285,13 +314,13 @@ pub fn collect(repo: &Repo, opts: &CollectOptions) -> Result<Changes, Error> {
         files.push(f.change);
     }
 
-    Ok(Changes {
+    Changes {
         source,
         files,
         diff,
         truncated,
         needs_staging,
-    })
+    }
 }
 
 /// A changed file together with its full, uncut patch.

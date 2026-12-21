@@ -11,7 +11,6 @@ use serde_json::Value;
 
 use super::{GenerateRequest, Provider, ProviderError, Reply, looks_like_auth, parse_text};
 use crate::process::{self, Output, TimedOut};
-use crate::prompt;
 
 pub struct Codex {
     path: PathBuf,
@@ -65,8 +64,8 @@ pub fn args(req: &GenerateRequest<'_>, schema_file: &Path, out_file: &Path) -> V
 }
 
 /// The text sent on stdin: Codex has no system prompt flag, so it goes first.
-pub fn stdin_text(prompt_text: &str) -> String {
-    format!("{}\n\n{prompt_text}", prompt::SYSTEM)
+pub fn stdin_text(system: &str, prompt_text: &str) -> String {
+    format!("{system}\n\n{prompt_text}")
 }
 
 impl Provider for Codex {
@@ -102,7 +101,7 @@ impl Provider for Codex {
             &self.path,
             &args,
             Some(req.repo_root),
-            Some(stdin_text(&req.prompt).as_bytes()),
+            Some(stdin_text(req.system, &req.prompt).as_bytes()),
             req.timeout,
         )
         .map_err(|e| match e.downcast_ref::<TimedOut>() {
@@ -180,6 +179,7 @@ fn reason(out: &Output) -> String {
 mod tests {
     use super::*;
     use crate::message;
+    use crate::prompt;
     use std::path::Path;
 
     fn output(success: bool, stdout: &str, stderr: &str) -> Output {
@@ -201,6 +201,7 @@ mod tests {
     fn args_point_at_the_files_and_read_stdin() {
         let req = GenerateRequest {
             repo_root: Path::new("."),
+            system: prompt::SYSTEM,
             prompt: "p".into(),
             schema: message::schema(),
             model: Some("gpt-5-codex"),
@@ -231,8 +232,8 @@ mod tests {
 
     #[test]
     fn stdin_starts_with_the_system_prompt() {
-        assert!(stdin_text("PROMPT").starts_with(prompt::SYSTEM));
-        assert!(stdin_text("PROMPT").ends_with("PROMPT"));
+        assert!(stdin_text(prompt::SYSTEM, "PROMPT").starts_with(prompt::SYSTEM));
+        assert!(stdin_text(prompt::SYSTEM, "PROMPT").ends_with("PROMPT"));
     }
 
     #[test]

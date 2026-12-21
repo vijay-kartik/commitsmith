@@ -665,3 +665,202 @@ fn secrets_stop_the_run_unless_allowed() {
         .assert()
         .success();
 }
+
+/// A repo whose `main` has one commit and whose `feat/cart` branch adds two more.
+fn repo_with_branch() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::write(d.join("a.txt"), "one\n").unwrap();
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "chore: start"]);
+    git(d, &["checkout", "-q", "-b", "feat/cart"]);
+    std::fs::write(d.join("cart.js"), "save()\n").unwrap();
+    git(d, &["add", "-A"]);
+    git(
+        d,
+        &[
+            "commit",
+            "-q",
+            "-m",
+            "feat(cart): save the cart",
+            "-m",
+            "Uses localStorage.",
+        ],
+    );
+    std::fs::write(d.join("cart.test.js"), "test(save)\n").unwrap();
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "test(cart): cover saving"]);
+    dir
+}
+
+const PR_TEXT: &str = "feat(cart): keep the cart across sessions\n\n\
+    Saves the cart in `localStorage` and restores it on load.\n\n\
+    ## Changes\n- Save and restore the cart\n- Cover saving with a test\n";
+
+#[test]
+fn pr_dry_run_describes_the_branch() {
+    let repo = repo_with_branch();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "pr-success.json");
+    // Uncommitted work is not part of the pull request.
+    std::fs::write(repo.path().join("a.txt"), "one\nchanged\n").unwrap();
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["pr", "--dry-run", "--hint", "for the checkout work"])
+        .assert()
+        .success()
+        .stdout(PR_TEXT)
+        .stderr(
+            predicate::str::contains("Into main: 2 commits, 2 files changed on the branch")
+                .and(predicate::str::contains("Uncommitted changes are not part"))
+                .and(predicate::str::contains("No pull request was created").not()),
+        );
+
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    assert!(args.contains("pull request"), "system prompt: {args}");
+    assert!(args.contains("\"title\""), "schema: {args}");
+
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("Goes into: main"), "{prompt}");
+        assert!(prompt.contains("feat(cart): save the cart"), "{prompt}");
+        assert!(prompt.contains("Uses localStorage."), "{prompt}");
+        assert!(prompt.contains("+save()"), "{prompt}");
+        assert!(prompt.contains("for the checkout work"), "{prompt}");
+        assert!(!prompt.contains("chore: start"), "{prompt}");
+        assert!(!prompt.contains("+changed"), "{prompt}");
+    }
+}
+
+#[test]
+fn pr_json_and_template() {
+    let repo = repo_with_branch();
+    std::fs::create_dir(repo.path().join(".github")).unwrap();
+    std::fs::write(
+        repo.path().join(".github/pull_request_template.md"),
+        "## Why\n\n## Testing\n",
+    )
+    .unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "pr-success.json");
+
+    let out = smith_with_bin(bin.path(), repo.path())
+        .args(["pr", "--json", "--base", "main"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Template: .github/pull_request_template.md",
+        ))
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["title"], "feat(cart): keep the cart across sessions");
+    assert!(v["body"].as_str().unwrap().starts_with("Saves the cart"));
+    assert_eq!(v["base"], "main");
+    assert_eq!(v["commits"], 2);
+    assert_eq!(v["created"], false);
+
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("# Pull request template"), "{prompt}");
+        assert!(prompt.contains("## Testing"), "{prompt}");
+    }
+}
+
+#[test]
+fn pr_without_new_commits_exits_3() {
+    let repo = repo_with_branch();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "pr-success.json");
+    git(repo.path(), &["checkout", "-q", "main"]);
+    git(repo.path(), &["checkout", "-q", "-b", "empty"]);
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["pr", "--dry-run"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("no commits that aren't on main"));
+}
+
+#[test]
+fn pr_with_unknown_base_exits_2() {
+    let repo = repo_with_branch();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "pr-success.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["pr", "--dry-run", "--base", "nope"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("`nope` was not found"));
+}
+
+/// Write a fake `gh` that records its arguments and the body file, and prints a URL.
+fn fake_gh(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("gh");
+        let script = r#"#!/bin/sh
+d=$(dirname "$0")
+printf '%s\n' "$@" > "$d/gh-args.txt"
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--body-file" ]; then cp "$2" "$d/gh-body.md"; fi
+  shift
+done
+echo "https://github.com/acme/shop/pull/7"
+"#;
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let script = "@echo off\r\n\
+            set \"d=%~dp0\"\r\n\
+            echo %* > \"%d%gh-args.txt\"\r\n\
+            :loop\r\n\
+            if \"%~1\"==\"\" goto done\r\n\
+            if \"%~1\"==\"--body-file\" copy /y \"%~2\" \"%d%gh-body.md\" >nul\r\n\
+            shift\r\n\
+            goto loop\r\n\
+            :done\r\n\
+            echo https://github.com/acme/shop/pull/7\r\n";
+        std::fs::write(dir.join("gh.cmd"), script).unwrap();
+    }
+}
+
+#[test]
+fn pr_yes_creates_it_with_gh() {
+    let repo = repo_with_branch();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "pr-success.json");
+    fake_gh(bin.path());
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["pr", "--yes", "--base", "main", "--draft"])
+        .assert()
+        .success()
+        .stdout("https://github.com/acme/shop/pull/7\n")
+        .stderr(predicate::str::contains("Created the pull request"));
+
+    let args = std::fs::read_to_string(bin.path().join("gh-args.txt")).unwrap();
+    for part in [
+        "create",
+        "--title",
+        "keep the cart",
+        "--base",
+        "main",
+        "--draft",
+    ] {
+        assert!(args.contains(part), "{part} missing from {args}");
+    }
+    let body = std::fs::read_to_string(bin.path().join("gh-body.md")).unwrap();
+    assert!(body.starts_with("Saves the cart"), "{body}");
+    assert!(body.contains("## Changes"), "{body}");
+    // The body file is removed once gh succeeds.
+    assert!(!repo.path().join(".git/COMMITSMITH_PR.md").exists());
+}

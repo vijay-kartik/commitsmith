@@ -112,6 +112,7 @@ smith             # write a commit message, review it, and commit
 smith --dry-run   # only print the message
 smith --yes       # commit the first draft without asking
 smith -v          # also show the diff, the claude command, timing and cost
+smith pr          # write a pull request title and description for the branch
 smith --help
 ```
 
@@ -162,6 +163,34 @@ JSON.
 
 Your diff is sent to Anthropic or OpenAI through your own `claude` or `codex` login; `smith`
 never sees an API key.
+
+## Pull request descriptions
+
+`smith pr` writes a pull request title and description from the commits on the current branch.
+It finds where the branch left its base (`origin/HEAD`, else `origin/main`, `origin/master`,
+`main` or `master`; `--base <branch>` picks another), and sends the model every commit subject
+and body since then, the file list and the branch's diff. Uncommitted changes are left out.
+
+The title follows `--style` (`feat(cart): ...` by default, or a plain sentence) and is at most 72
+characters. The body is GitHub Markdown: a short summary and a `## Changes` list. If the
+repository has a pull request template (`.github/pull_request_template.md` and the other places
+GitHub looks), the body fills in its headings instead, with `TODO` where the commits can't tell.
+
+The review menu is the same as for commits, with **Create the pull request (gh pr create)** in
+place of Commit. It runs the [GitHub CLI](https://cli.github.com), so it appears only when `gh`
+is on your PATH; gh may ask where to push the branch. If gh fails, the description stays in
+`.git/COMMITSMITH_PR.md`.
+
+```
+smith pr                  # review, then create with gh or print
+smith pr --base develop   # the pull request goes into develop
+smith pr --dry-run        # print the title, a blank line, and the body
+smith pr --yes --draft    # create a draft pull request from the first version
+smith pr --json           # title, body, base and commit count as JSON
+```
+
+`--provider`, `--model`, `--hint`, `--no-secret-check`, `-C` and `-v` work as for commits, and
+so do the settings below except `scope` and `instructions`.
 
 ## Configuration
 

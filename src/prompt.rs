@@ -107,6 +107,7 @@ pub fn build(input: &PromptInput<'_>) -> String {
         match input.changes.source {
             Source::Staged => "only the staged changes will be committed",
             Source::All => "all of these will be committed",
+            Source::Branch => "already committed on the branch",
         }
     );
     p.push_str(&input.changes.overview());
@@ -145,7 +146,7 @@ pub fn build(input: &PromptInput<'_>) -> String {
     p
 }
 
-fn is_english(language: &str) -> bool {
+pub fn is_english(language: &str) -> bool {
     let l = language.trim().to_ascii_lowercase();
     l.is_empty() || l == "en" || l.starts_with("en-") || l.starts_with("en_") || l == "english"
 }
