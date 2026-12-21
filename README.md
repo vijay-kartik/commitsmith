@@ -6,6 +6,25 @@ commit message, lets you revise it, and commits.
 
 Status: early development. See the milestones below.
 
+## Install (prebuilt binary)
+
+Each [release](https://github.com/vijay-kartik/commitsmith/releases) has a standalone `smith`
+binary for:
+
+| Platform | File |
+|---|---|
+| macOS, Apple Silicon | `smith-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `smith-<version>-x86_64-apple-darwin.tar.gz` |
+| Windows, x64 | `smith-<version>-x86_64-pc-windows-msvc.zip` |
+
+Unpack it and put `smith` (or `smith.exe`) somewhere on your PATH. Each file has a `.sha256`
+next to it. The macOS binaries are not signed yet, so the first run may need
+`xattr -d com.apple.quarantine ./smith`.
+
+To publish a release, set `version` in `Cargo.toml`, merge, then push a matching tag
+(`git tag v0.2.0 && git push origin v0.2.0`). The Release workflow builds the binaries and
+attaches them to a GitHub Release for that tag.
+
 ## Install (from source)
 
 ```
