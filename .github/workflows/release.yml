@@ -2,7 +2,8 @@ name: Release
 
 # Pushing a version tag (for example `v0.2.0`) builds standalone `smith` binaries for Linux
 # (static musl), macOS and Windows and publishes them, with the install scripts, as assets of a
-# GitHub Release for that tag.
+# GitHub Release for that tag, then calls the Packages workflow to update the Homebrew tap, the
+# Scoop bucket and crates.io.
 #
 # Running the workflow by hand (Actions > Release > Run workflow), or a pull request that edits
 # this file, builds the same binaries and keeps them as workflow artifacts, without a release.
@@ -11,9 +12,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-  # Build (without releasing) when a PR changes this workflow, so changes to it get tested.
+  # Build (without releasing) when a PR changes the release or packaging, so changes to it get
+  # tested, including a real `brew install` and `scoop install` of the built binaries.
   pull_request:
-    paths: [".github/workflows/release.yml"]
+    paths: [".github/workflows/release.yml", ".github/workflows/packages.yml", "packaging/**"]
 
 permissions:
   contents: read
@@ -162,3 +164,84 @@ jobs:
             gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
               --title "$GITHUB_REF_NAME" --generate-notes $prerelease
           fi
+
+  packages:
+    name: package managers
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/packages.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
+
+  # On PRs and manual runs: install the just-built binaries with Homebrew and Scoop, from a
+  # formula and a manifest rendered the same way as for a release but pointing at local files.
+  packages-check:
+    name: check ${{ matrix.manager }} package
+    needs: build
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && !failure() && !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - manager: homebrew
+            os: macos-latest
+          - manager: scoop
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Render with local file URLs
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # The artifacts are named smith-dev-<sha>-...; give them release names.
+          mkdir -p rel
+          for f in dist/*; do
+            base="$(basename "$f" | sed -E "s/^smith-dev-[0-9a-f]+-/smith-$version-/")"
+            cp "$f" "rel/$base"
+          done
+          ls -l rel
+          python3 packaging/render.py "$version" rel out "$GITHUB_REPOSITORY"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$version"
+          if [ "${{ matrix.manager }}" = homebrew ]; then
+            sed -i.bak "s#$url#file://$PWD/rel#" out/Formula/commitsmith.rb
+            cat out/Formula/commitsmith.rb
+          else
+            win="$(cygpath -m "$PWD/rel")"
+            sed -i "s#$url#file:///$win#" out/bucket/commitsmith.json
+            cat out/bucket/commitsmith.json
+          fi
+
+      - name: brew install, test and audit
+        if: matrix.manager == 'homebrew'
+        env:
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew tap-new --no-git local/check
+          tap="$(brew --repository)/Library/Taps/local/homebrew-check"
+          cp out/Formula/commitsmith.rb "$tap/Formula/"
+          brew install local/check/commitsmith
+          brew test local/check/commitsmith
+          smith --version | grep -F "$VERSION"
+          brew style "$tap/Formula/commitsmith.rb"
+
+      - name: scoop install
+        if: matrix.manager == 'scoop'
+        shell: pwsh
+        run: |
+          Invoke-RestMethod get.scoop.sh -OutFile install-scoop.ps1
+          .\install-scoop.ps1 -RunAsAdmin
+          $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+          scoop install .\out\bucket\commitsmith.json
+          if ($LASTEXITCODE -ne 0) { throw "scoop install failed" }
+          $v = smith --version
+          Write-Output $v
+          if ($v -notmatch [regex]::Escape($env:VERSION)) { throw "unexpected version: $v" }

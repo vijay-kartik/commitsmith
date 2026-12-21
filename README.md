@@ -33,8 +33,8 @@ repeatable.</sub>
 ## Quick start
 
 ```
-# 1. Install (Linux and macOS; Windows below)
-curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh
+# 1. Install (macOS and Linux; Windows and other ways below)
+brew install vijay-kartik/tap/commitsmith
 
 # 2. Check that git and claude or codex are found
 smith doctor
@@ -46,15 +46,34 @@ smith
 
 ## Install
 
-You need `git` and at least one of `claude` or `codex` on your PATH, logged in. Then:
+You need `git` and at least one of `claude` or `codex` on your PATH, logged in. Then pick one:
 
-**Linux and macOS**
+**Homebrew** (macOS and Linux)
+
+```
+brew install vijay-kartik/tap/commitsmith
+```
+
+**Scoop** (Windows)
+
+```
+scoop bucket add commitsmith https://github.com/vijay-kartik/scoop-bucket
+scoop install commitsmith
+```
+
+**Cargo** (any platform with Rust 1.85 or later; builds from source)
+
+```
+cargo install commitsmith
+```
+
+**Install script, Linux and macOS**
 
 ```
 curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh
 ```
 
-**Windows (PowerShell)**
+**Install script, Windows (PowerShell)**
 
 ```
 irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex
@@ -63,8 +82,10 @@ irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/inst
 The scripts download the right binary from the latest
 [release](https://github.com/vijay-kartik/commitsmith/releases), check its SHA-256, and put it
 in `~/.local/bin` (Linux, macOS) or `%LOCALAPPDATA%\Programs\smith` (Windows, added to your
-PATH). Set `SMITH_VERSION` to pick a version and `SMITH_INSTALL_DIR` to pick the folder. They
-need the repository to be public.
+PATH). Set `SMITH_VERSION` to pick a version and `SMITH_INSTALL_DIR` to pick the folder.
+
+Upgrade with `brew upgrade commitsmith`, `scoop update commitsmith`, `cargo install commitsmith`
+or by running the script again. Every way installs the same `smith` command.
 
 **By hand**: each release has a standalone binary, with a `.sha256` next to it:
 
@@ -80,8 +101,7 @@ Unpack it and put `smith` (or `smith.exe`) on your PATH. The macOS binaries are 
 so a browser-downloaded one may need `xattr -d com.apple.quarantine ./smith` before its first
 run (the install script doesn't).
 
-**From source**: `cargo install --git https://github.com/vijay-kartik/commitsmith` (or
-`cargo install commitsmith` once it is published to crates.io).
+**Latest code from `main`**: `cargo install --git https://github.com/vijay-kartik/commitsmith`.
 
 ## Usage
 
@@ -198,8 +218,15 @@ Linux, macOS and Windows. Release notes are in [CHANGELOG.md](CHANGELOG.md).
 2. Merge to `main`, then push a matching tag: `git tag v0.1.0 && git push origin v0.1.0`.
 3. The Release workflow checks the tag matches `Cargo.toml`, builds the five binaries, smoke
    tests each, and publishes a GitHub Release with the archives, checksums and install scripts.
-4. Optionally, `cargo publish` to put the crate on crates.io (the name `commitsmith` is free as
-   of 2026-12-21).
+4. It then runs the Packages workflow, which writes `Formula/commitsmith.rb` to
+   [vijay-kartik/homebrew-tap](https://github.com/vijay-kartik/homebrew-tap) and
+   `bucket/commitsmith.json` to [vijay-kartik/scoop-bucket](https://github.com/vijay-kartik/scoop-bucket)
+   (stable tags only), and runs `cargo publish` unless that version is already on crates.io.
+   It needs two repository secrets; without one, that step is skipped with a warning:
+   - `PACKAGES_TOKEN`: a fine-grained token with Contents read and write on the two repositories.
+   - `CARGO_REGISTRY_TOKEN`: a crates.io token with the publish-new and publish-update scopes.
+
+   To redo a release's packages, run Actions > Packages > Run workflow with the tag.
 
 ## License
 

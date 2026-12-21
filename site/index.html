@@ -149,12 +149,13 @@
 
     <div class="install">
       <div class="tabs" role="tablist">
-        <button class="tab" role="tab" aria-selected="true" data-os="unix">macOS &amp; Linux</button>
-        <button class="tab" role="tab" aria-selected="false" data-os="win">Windows</button>
+        <button class="tab" role="tab" aria-selected="true" data-os="brew">Homebrew</button>
+        <button class="tab" role="tab" aria-selected="false" data-os="scoop">Scoop</button>
         <button class="tab" role="tab" aria-selected="false" data-os="cargo">Cargo</button>
+        <button class="tab" role="tab" aria-selected="false" data-os="unix">Script</button>
       </div>
       <div class="cmd">
-        <pre id="cmd"><span class="p">$ </span><span id="cmdtext">curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh</span></pre>
+        <pre id="cmd"><span class="p">$ </span><span id="cmdtext">brew install vijay-kartik/tap/commitsmith</span></pre>
         <button class="copy" id="copy">Copy</button>
       </div>
       <p class="req">Needs <code>git</code> and a signed-in <code>claude</code> or <code>codex</code>. No API keys.</p>
@@ -225,11 +226,14 @@
   <div class="wrap">
     <div class="kicker">Get started</div>
     <h2>Install in a few seconds.</h2>
-    <p class="sub">The install scripts fetch the right binary from the latest release, check its SHA-256, and put <code>smith</code> on your PATH.</p>
+    <p class="sub">Use your package manager, or the install scripts, which fetch the right binary from the latest release, check its SHA-256, and put <code>smith</code> on your PATH.</p>
     <div class="platforms">
-      <div class="plat"><h3>macOS &amp; Linux</h3><p>Apple Silicon, Intel, x86_64 and ARM64.</p><pre>curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh</pre></div>
-      <div class="plat"><h3>Windows</h3><p>PowerShell, x64.</p><pre>irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex</pre></div>
-      <div class="plat"><h3>From source</h3><p>Any platform with Rust 1.85 or later.</p><pre>cargo install --git https://github.com/vijay-kartik/commitsmith</pre></div>
+      <div class="plat"><h3>Homebrew</h3><p>macOS and Linux, Apple Silicon, Intel and ARM64.</p><pre>brew install vijay-kartik/tap/commitsmith</pre></div>
+      <div class="plat"><h3>Scoop</h3><p>Windows, x64.</p><pre>scoop bucket add commitsmith https://github.com/vijay-kartik/scoop-bucket
+scoop install commitsmith</pre></div>
+      <div class="plat"><h3>Cargo</h3><p>Any platform with Rust 1.85 or later.</p><pre>cargo install commitsmith</pre></div>
+      <div class="plat"><h3>Script: macOS &amp; Linux</h3><p>No package manager needed.</p><pre>curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh</pre></div>
+      <div class="plat"><h3>Script: Windows</h3><p>PowerShell, x64.</p><pre>irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex</pre></div>
     </div>
     <pre class="term" style="margin-top:18px"><span class="p">$ </span>smith doctor      <span class="c"># check that git, claude and codex are found</span>
 <span class="p">$ </span>smith             <span class="c"># write a message, review it, commit</span>
@@ -257,9 +261,10 @@
 
 <script>
   const cmds = {
+    brew: "brew install vijay-kartik/tap/commitsmith",
+    scoop: "scoop bucket add commitsmith https://github.com/vijay-kartik/scoop-bucket; scoop install commitsmith",
     unix: "curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh",
-    win: "irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex",
-    cargo: "cargo install --git https://github.com/vijay-kartik/commitsmith"
+    cargo: "cargo install commitsmith"
   };
   const text = document.getElementById("cmdtext");
   const prompt = document.querySelector("#cmd .p");
@@ -267,10 +272,10 @@
   function pick(os) {
     tabs.forEach(t => t.setAttribute("aria-selected", String(t.dataset.os === os)));
     text.textContent = cmds[os];
-    prompt.textContent = os === "win" ? "PS> " : "$ ";
+    prompt.textContent = os === "scoop" ? "PS> " : "$ ";
   }
   tabs.forEach(t => t.addEventListener("click", () => pick(t.dataset.os)));
-  if (/Win/.test(navigator.platform || navigator.userAgent)) pick("win");
+  if (/Win/.test(navigator.platform || navigator.userAgent)) pick("scoop");
   const btn = document.getElementById("copy");
   btn.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(text.textContent); btn.textContent = "Copied"; }
