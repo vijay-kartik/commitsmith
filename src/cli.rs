@@ -51,7 +51,7 @@ pub struct PrArgs {
     #[arg(short, long)]
     pub model: Option<String>,
 
-    /// Title style [default: auto, which matches the recent commits].
+    /// Title style [default: conventional].
     #[arg(long, value_enum)]
     pub style: Option<Style>,
 
@@ -124,7 +124,7 @@ pub struct GenerateArgs {
     #[arg(short, long)]
     pub all: bool,
 
-    /// Commit message style [default: auto, which matches the recent commits].
+    /// Commit message style [default: conventional].
     #[arg(long, value_enum)]
     pub style: Option<Style>,
 
@@ -180,12 +180,12 @@ pub enum Scope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Style {
-    /// Learn it from the repository's recent commits.
-    Auto,
     /// `type(scope): subject`
     Conventional,
     /// Only a subject and a body.
     Plain,
+    /// Match the repository's last 20 commits.
+    Repo,
 }
 
 #[cfg(test)]

@@ -89,13 +89,13 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
         },
     )?;
 
-    let (convention, recent) = learn_convention(&repo, &config)?;
+    let (convention, recent) = conventions(&repo, config.style.value)?;
 
     // Status goes to stderr; stdout is kept for the message itself.
     let paint = Paint::stderr();
     eprintln!("{}Repo: {}", paint.check(), paint.repo(&repo));
     eprintln!("{}Changes: {}", paint.check(), paint.summary(&changes));
-    show_convention(&convention, &config);
+    show_convention(&convention, config.style.value);
     if args.verbose {
         eprint!("\n{}", changes.overview());
         if changes.truncated {
@@ -203,7 +203,7 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
         },
     )?;
     let template = pr::find_template(&repo.root);
-    let (convention, _) = learn_convention(&repo, &config)?;
+    let (convention, _) = conventions(&repo, config.style.value)?;
 
     let paint = Paint::stderr();
     eprintln!("{}Repo: {}", paint.check(), paint.repo(&repo));
@@ -215,7 +215,7 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
         if n == 1 { "" } else { "s" },
         paint.summary(&changes)
     );
-    show_convention(&convention, &config);
+    show_convention(&convention, config.style.value);
     if git::branch::has_uncommitted(&repo)? {
         eprintln!(
             "{}Uncommitted changes are not part of the pull request.",
@@ -439,18 +439,30 @@ impl DraftContext<'_> {
     }
 }
 
-/// The conventions of the recent commits, and their subjects.
-fn learn_convention(repo: &Repo, config: &Config) -> Result<(Convention, Vec<String>), Error> {
+/// The conventions to write in and the recent commit subjects. The history is read only with
+/// `style = "repo"`.
+fn conventions(repo: &Repo, style: Style) -> Result<(Convention, Vec<String>), Error> {
+    if style != Style::Repo {
+        return Ok((Convention::preset(style), Vec::new()));
+    }
     let history = repo.recent_commits(HISTORY)?;
-    let convention = Convention::learn(&history, config.style.value);
+    let convention = Convention::learn(&history);
     Ok((convention, history.into_iter().map(|c| c.subject).collect()))
 }
 
-/// Say which style was learned, unless the user chose one or there was nothing to learn from.
-fn show_convention(convention: &Convention, config: &Config) {
-    if config.style.value == Style::Auto && convention.commits > 0 {
-        let paint = Paint::stderr();
+/// Say which style was learned from the history.
+fn show_convention(convention: &Convention, style: Style) {
+    if style != Style::Repo {
+        return;
+    }
+    let paint = Paint::stderr();
+    if convention.commits > 0 {
         eprintln!("{}Style: {}", paint.check(), convention.describe());
+    } else {
+        eprintln!(
+            "{}Style: Conventional Commits (too few commits to learn from)",
+            paint.check()
+        );
     }
 }
 

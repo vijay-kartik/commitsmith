@@ -243,7 +243,7 @@ impl Config {
             .style
             .map(flag)
             .or_else(|| from_files(&files, |f| f.style))
-            .unwrap_or_else(|| default(Style::Auto));
+            .unwrap_or_else(|| default(Style::Conventional));
         let scope = args
             .scope
             .map(flag)
@@ -407,7 +407,7 @@ mod tests {
     fn defaults() {
         let c = Config::resolve(&Layers::default(), &args(&[])).unwrap();
         assert_eq!(c.provider.value, ProviderChoice::Auto);
-        assert_eq!(c.style.value, Style::Auto);
+        assert_eq!(c.style.value, Style::Conventional);
         assert_eq!(c.timeout_secs.value, 120);
         assert_eq!(c.max_diff_bytes.value, 61440);
         assert_eq!(c.max_file_bytes.value, 8192);

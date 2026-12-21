@@ -207,7 +207,7 @@ fn dry_run_prints_the_generated_message() {
     {
         let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
         assert!(prompt.contains("+two"), "{prompt}");
-        assert!(prompt.contains("- chore: start"), "{prompt}");
+        assert!(!prompt.contains("chore: start"), "{prompt}");
         assert!(prompt.contains("cart work"), "{prompt}");
     }
 }
@@ -941,7 +941,7 @@ fn matches_a_plain_past_tense_history_with_tickets() {
     answer_with_issue(bin.path(), "SHOP-42");
 
     smith_with_bin(bin.path(), repo.path())
-        .arg("--dry-run")
+        .args(["--dry-run", "--style", "repo"])
         .assert()
         .success()
         .stdout(predicate::str::starts_with(
@@ -968,25 +968,40 @@ fn matches_a_plain_past_tense_history_with_tickets() {
     )
     .unwrap();
     smith_with_bin(bin.path(), repo.path())
-        .arg("--dry-run")
+        .args(["--dry-run", "--style", "repo"])
         .assert()
         .success()
         .stdout(predicate::str::starts_with("Persist cart contents"));
 }
 
 #[test]
-fn an_explicit_style_beats_the_history() {
+fn the_history_is_read_only_on_demand() {
     let repo = repo_with_history("main", &["Added a", "Fixed b", "Removed c"]);
     let bin = tempfile::tempdir().unwrap();
     fake_claude(bin.path(), "success.json");
     smith_with_bin(bin.path(), repo.path())
-        .args(["--dry-run", "--style", "conventional"])
+        .arg("--dry-run")
         .assert()
         .success()
         .stdout(predicate::str::starts_with(
             "feat(cart): persist cart contents",
         ))
         .stderr(predicate::str::contains("Style:").not());
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(!prompt.contains("Added a"), "{prompt}");
+        assert!(prompt.contains("imperative mood"), "{prompt}");
+    }
+
+    // The config file turns it on for the repository.
+    std::fs::write(repo.path().join(".commitsmith.toml"), "style = \"repo\"\n").unwrap();
+    smith_with_bin(bin.path(), repo.path())
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("Persist cart contents"))
+        .stderr(predicate::str::contains("Style: plain sentences"));
 }
 
 #[test]
@@ -1003,7 +1018,7 @@ fn matches_area_prefixes_and_issue_footers() {
     fake_claude(bin.path(), "success.json");
     answer_with_issue(bin.path(), "#77");
     smith_committing(bin.path(), repo.path())
-        .args(["--yes", "--all"])
+        .args(["--yes", "--all", "--style", "repo"])
         .assert()
         .success();
     let message = git_output(repo.path(), &["log", "-1", "--format=%B"]);
@@ -1023,7 +1038,7 @@ fn pr_title_rules_follow_the_history() {
     let bin = tempfile::tempdir().unwrap();
     fake_claude(bin.path(), "pr-success.json");
     smith_with_bin(bin.path(), repo.path())
-        .args(["pr", "--dry-run"])
+        .args(["pr", "--dry-run", "--style", "repo"])
         .assert()
         .success()
         .stderr(predicate::str::contains("Style: plain sentences"));

@@ -167,7 +167,7 @@ impl Convention {
     /// The fixed conventions for a style, without any history.
     pub fn preset(style: Style) -> Convention {
         let header = match style {
-            Style::Auto | Style::Conventional => Header::Conventional,
+            Style::Conventional | Style::Repo => Header::Conventional,
             Style::Plain => Header::Plain,
         };
         Convention {
@@ -183,10 +183,9 @@ impl Convention {
         }
     }
 
-    /// Learn from `history`, newest first. `style` fixes the header form unless it is `Auto`;
-    /// everything else follows the history either way.
-    pub fn learn(history: &[PastCommit], style: Style) -> Convention {
-        let mut c = Convention::preset(style);
+    /// Learn from `history`, newest first. With too few commits this is Conventional Commits.
+    pub fn learn(history: &[PastCommit]) -> Convention {
+        let mut c = Convention::preset(Style::Conventional);
         if history.len() < MIN_COMMITS {
             return c;
         }
@@ -199,26 +198,24 @@ impl Convention {
                 .map(|(i, p)| (DECAY.powi(i as i32), p))
         };
 
-        if style == Style::Auto {
-            let share = |h: Header| -> f64 {
-                weighted()
-                    .filter(|(_, p)| p.header == Some(h))
-                    .map(|(w, _)| w)
-                    .sum()
-            };
-            let (conventional, area, plain) = (
-                share(Header::Conventional),
-                share(Header::Area),
-                share(Header::Plain),
-            );
-            c.header = if conventional >= area && conventional >= plain {
-                Header::Conventional
-            } else if area > plain {
-                Header::Area
-            } else {
-                Header::Plain
-            };
-        }
+        let share = |h: Header| -> f64 {
+            weighted()
+                .filter(|(_, p)| p.header == Some(h))
+                .map(|(w, _)| w)
+                .sum()
+        };
+        let (conventional, area, plain) = (
+            share(Header::Conventional),
+            share(Header::Area),
+            share(Header::Plain),
+        );
+        c.header = if conventional >= area && conventional >= plain {
+            Header::Conventional
+        } else if area > plain {
+            Header::Area
+        } else {
+            Header::Plain
+        };
 
         // Capitals and scopes only make sense among commits with the header we will write.
         let same: Vec<(f64, &Parsed)> = weighted()
@@ -652,7 +649,7 @@ mod tests {
     }
 
     fn auto(subjects: &[&str]) -> Convention {
-        Convention::learn(&log(subjects), Style::Auto)
+        Convention::learn(&log(subjects))
     }
 
     #[test]
@@ -738,17 +735,6 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_style_fixes_only_the_header() {
-        let history = log(&["Added a", "Fixed b", "Removed c"]);
-        let c = Convention::learn(&history, Style::Conventional);
-        assert_eq!(c.header, Header::Conventional);
-        assert_eq!(c.tense, Some(Tense::Past));
-        // The capitals belong to the plain commits, not to conventional ones.
-        assert!(!c.capital);
-        assert_eq!(c.scope_use, ScopeUse::Unknown);
-    }
-
-    #[test]
     fn issue_references() {
         let cases = [
             ("[ABC-1] Add x", Place::Start, "[{}] ", false),
@@ -791,7 +777,7 @@ mod tests {
         for c in &mut history {
             c.by_github = true;
         }
-        assert_eq!(Convention::learn(&history, Style::Auto).issue, None);
+        assert_eq!(Convention::learn(&history).issue, None);
     }
 
     #[test]

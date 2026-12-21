@@ -286,7 +286,7 @@ mod tests {
             repo: &r,
             changes: &c,
             recent_subjects: &["[ABC-1] Added x".to_string()],
-            convention: &Convention::learn(&history, Style::Auto),
+            convention: &Convention::learn(&history),
             hint: None,
             language: "en",
             instructions: None,
