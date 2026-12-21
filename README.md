@@ -113,7 +113,7 @@ smith --dry-run   # only print the message
 smith --yes       # commit the first draft without asking
 smith -v          # also show the diff, the claude command, timing and cost
 smith pr          # write a pull request title and description for the branch
-smith hook install   # draft the message for every plain `git commit` here
+smith hook install   # make a plain `git commit` here use a drafted message
 smith --help
 ```
 
@@ -199,19 +199,25 @@ Prefer to keep typing `git commit`? Run this once in a repository:
 smith hook install
 ```
 
-It adds a `prepare-commit-msg` hook. From then on, a plain `git commit` opens your editor with a
-drafted message for what is being committed (`git commit -a` and `git commit <file>` work too).
-Edit it as you like and save to commit. **To cancel, delete the message**: closing the editor
-without changes commits the draft.
+It adds a `prepare-commit-msg` hook. From then on, a plain `git commit` drafts a message for what
+is being committed, shows it, and **commits with it straight away**, without opening your editor.
+`git commit -a` and `git commit <file>` work too. To change the message afterwards, use
+`git commit --amend`.
+
+To look at each draft first, install with `smith hook install --edit`: the draft then opens in your
+editor. Delete the message there to cancel, because closing the editor without changes commits it.
 
 - Commits that already have a message are left alone: `-m`, `-F`, `--amend`, `-c`, merges,
-  squashes, rebases, and templates with text of their own. So are commits that open no editor.
+  squashes, rebases, and templates with text of their own. So is `--no-edit`.
 - If no draft can be made (not logged in, offline, a timeout, or the secret check found
   something), it says why and the editor opens as usual. The hook never blocks the commit.
 - `COMMITSMITH_HOOK=0 git commit` skips the draft once. Ctrl-C while it is drafting cancels the
   commit.
 - The hook uses the settings below, except `scope`.
 - `smith hook uninstall` removes it.
+- git always opens an editor after this hook, so `smith` also adds a `core.editor` to the
+  repository's `.git/config`. It accepts the draft and opens your own editor for everything else,
+  such as `--amend` and rebases. If `GIT_EDITOR` is set, it wins and the draft opens there.
 
 The hook goes where git looks for hooks, including a `core.hooksPath` inside the repository. If you
 already have a `prepare-commit-msg` hook, `smith` doesn't change it and shows the line to add.

@@ -31,7 +31,7 @@ fn main() -> StdExitCode {
         Some(Command::Doctor) => run_doctor(),
         Some(Command::Config) => run_config(&cli.generate),
         Some(Command::Pr(ref args)) => run_pr(args, &cli.generate),
-        Some(Command::Hook(HookCommand::Install)) => run_hook_install(&cli.generate),
+        Some(Command::Hook(HookCommand::Install { edit })) => run_hook_install(edit, &cli.generate),
         Some(Command::Hook(HookCommand::Uninstall)) => run_hook_uninstall(&cli.generate),
         Some(Command::Hook(HookCommand::Run(ref args))) => run_hook(args, &cli.generate),
         None => run_generate(&cli.generate),
@@ -352,20 +352,30 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
     }
 }
 
-fn run_hook_install(args: &GenerateArgs) -> Result<ExitCode, Error> {
+fn run_hook_install(edit: bool, args: &GenerateArgs) -> Result<ExitCode, Error> {
     let repo = Repo::discover(&start_dir(args)?)?;
     let paint = Paint::stderr();
-    match hook::install(&repo)? {
-        Installed::New(path) => eprintln!(
-            "{}Installed {}\nA plain `git commit` now opens your editor with a drafted message. `smith hook uninstall` removes it.",
-            paint.check(),
-            paint.cyan(path.display())
-        ),
+    match hook::install(&repo, edit)? {
+        Installed::New(path) => {
+            eprintln!("{}Installed {}", paint.check(), paint.cyan(path.display()))
+        }
         Installed::Already(path) => eprintln!(
             "{}Already installed: {}",
             paint.check(),
             paint.cyan(path.display())
         ),
+    }
+    let effect = if edit {
+        "opens your editor with a drafted message"
+    } else {
+        "drafts the message and commits with it, without opening your editor"
+    };
+    eprintln!("A plain `git commit` here now {effect}. `smith hook uninstall` turns this off.");
+    if !edit && std::env::var_os("GIT_EDITOR").is_some() {
+        eprintln!(
+            "{}GIT_EDITOR is set and overrides the repository's settings, so your editor will still open.",
+            paint.warn()
+        );
     }
     if process::locate("smith").is_none() {
         eprintln!(
@@ -389,6 +399,8 @@ fn run_hook_uninstall(args: &GenerateArgs) -> Result<ExitCode, Error> {
 /// `smith hook run`, called by git. A failing hook would stop the commit, so problems are only
 /// reported and the editor opens with git's usual empty message.
 fn run_hook(hook_args: &HookRunArgs, args: &GenerateArgs) -> Result<ExitCode, Error> {
+    // Left behind when another editor was used.
+    let _ = std::fs::remove_file(hook::draft_path(&hook_args.file));
     if !hook::wants_draft(hook_args.source.as_deref()) {
         return Ok(ExitCode::Ok);
     }
@@ -449,11 +461,14 @@ fn draft_into(file: &Path, args: &GenerateArgs) -> Result<(), Error> {
     };
     let status = format!("Drafting a commit message with {}…", provider.name());
     let text = ctx.draft(&[], &status)?.render(&convention);
-    std::fs::write(
-        file,
-        hook::insert(&before, &text, &comment, provider.name()),
-    )
-    .map_err(io)
+    let mut contents = hook::insert(&before, &text, &comment, provider.name());
+    if hook::commits_draft(&repo) {
+        contents = hook::message_only(&contents, &comment);
+        ui::show_draft(&String::from_utf8_lossy(&contents));
+        // If this fails, the editor opens with the draft.
+        let _ = std::fs::write(hook::draft_path(file), &contents);
+    }
+    std::fs::write(file, contents).map_err(io)
 }
 
 /// How `smith pr` prints its result.

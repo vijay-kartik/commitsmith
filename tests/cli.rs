@@ -1051,7 +1051,8 @@ fn pr_title_rules_follow_the_history() {
 }
 
 /// Run `git commit <args>` with the real hook, `smith` and the fake claude on PATH. The editor
-/// saves what it was shown to `<bin>/seen.txt` and changes nothing. Returns the exit status,
+/// (`core.editor` in the user's config) saves what it was shown to `<bin>/seen.txt` and changes
+/// nothing. Returns the exit status,
 /// what the editor saw (if it opened) and stderr.
 fn commit_with_hook(
     bin: &Path,
@@ -1074,6 +1075,17 @@ fn commit_with_hook(
         "f() {{ cp \"$1\" '{}'; }}; f",
         seen.display().to_string().replace('\\', "/")
     );
+    let config = bin.join("gitconfig");
+    git(
+        repo,
+        &[
+            "config",
+            "--file",
+            config.to_str().unwrap(),
+            "core.editor",
+            &editor,
+        ],
+    );
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
         .args(["-c", "commit.gpgsign=false", "commit"])
@@ -1083,7 +1095,8 @@ fn commit_with_hook(
         .env("COMMITSMITH_CONFIG", "")
         .env_remove("COMMITSMITH_PROVIDER")
         .env_remove("COMMITSMITH_MODEL")
-        .env("GIT_EDITOR", editor)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env_remove("GIT_EDITOR")
         .envs(env.iter().copied())
         .output()
         .unwrap();
@@ -1095,7 +1108,7 @@ fn commit_with_hook(
 }
 
 /// A repository with the hook, one staged and one unstaged change, and a fake claude.
-fn repo_with_hook() -> (tempfile::TempDir, tempfile::TempDir) {
+fn repo_with_hook(install_args: &[&str]) -> (tempfile::TempDir, tempfile::TempDir) {
     let repo = repo_with_change();
     git(repo.path(), &["add", "-A"]);
     std::fs::write(repo.path().join("later.txt"), "not yet\n").unwrap();
@@ -1103,6 +1116,7 @@ fn repo_with_hook() -> (tempfile::TempDir, tempfile::TempDir) {
     fake_claude(bin.path(), "success.json");
     smith_with_bin(bin.path(), repo.path())
         .args(["hook", "install"])
+        .args(install_args)
         .assert()
         .success()
         .stderr(predicate::str::contains("prepare-commit-msg"));
@@ -1114,8 +1128,89 @@ fn hook_path(repo: &Path) -> std::path::PathBuf {
 }
 
 #[test]
+fn hook_commits_the_draft_without_an_editor() {
+    let (repo, bin) = repo_with_hook(&[]);
+    // Comments must not end up in the message, even when git is told to keep them.
+    let args = ["-s", "-v", "--cleanup=verbatim"];
+    let (ok, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &args, &[]);
+    assert!(ok, "{stderr}");
+    assert_eq!(seen, None);
+    // The draft is shown, since no editor shows it.
+    assert!(stderr.contains("  feat(cart): "), "{stderr}");
+    let message = git_output(repo.path(), &["log", "-1", "--format=%B"]);
+    assert!(message.starts_with("feat(cart): "), "{message}");
+    assert!(message.contains("Signed-off-by: T"), "{message}");
+    assert!(
+        !message.contains('#') && !message.contains("diff --git"),
+        "{message}"
+    );
+    assert!(!repo.path().join(".git/COMMITSMITH_DRAFT").exists());
+
+    // Everything else still opens the user's editor.
+    let (ok, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &["--amend"], &[]);
+    assert!(ok, "{stderr}");
+    assert!(seen.unwrap().starts_with("feat(cart): "));
+
+    // So does a commit without a draft.
+    git(repo.path(), &["add", "-A"]);
+    fake_claude(bin.path(), "not-signed-in.json");
+    let (ok, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &[], &[]);
+    assert!(!ok && seen.is_some());
+    assert!(stderr.contains("no drafted message"), "{stderr}");
+
+    // And GIT_EDITOR, which beats core.editor, sees the draft.
+    fake_claude(bin.path(), "success.json");
+    let (ok, _, stderr) =
+        commit_with_hook(bin.path(), repo.path(), &[], &[("GIT_EDITOR", "false")]);
+    assert!(!ok, "{stderr}");
+}
+
+#[test]
+fn hook_keeps_the_editor_the_repository_had() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    let editors = || {
+        let out = std::process::Command::new("git")
+            .args(["config", "--local", "--get-all", "core.editor"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let run = |args: &[&str]| {
+        smith_with_bin(bin.path(), repo.path())
+            .arg("hook")
+            .args(args)
+            .assert()
+            .success();
+    };
+    git(repo.path(), &["config", "core.editor", "echo mine"]);
+    run(&["install"]);
+    run(&["install"]);
+    assert_eq!(editors().lines().count(), 2, "{}", editors());
+    // The repository's own editor is used for messages smith didn't draft.
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "commit", "--amend"])
+        .current_dir(repo.path())
+        .env_remove("GIT_EDITOR")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("mine"),
+        "{out:?}"
+    );
+    run(&["install", "--edit"]);
+    assert_eq!(editors(), "echo mine\n");
+    run(&["install"]);
+    run(&["uninstall"]);
+    assert_eq!(editors(), "echo mine\n");
+    assert!(!repo.path().join(".git/commitsmith-editor").exists());
+}
+
+#[test]
 fn hook_drafts_the_message_of_a_plain_commit() {
-    let (repo, bin) = repo_with_hook();
+    let (repo, bin) = repo_with_hook(&["--edit"]);
     // The hook describes what is staged, whatever the config says.
     std::fs::write(repo.path().join(".commitsmith.toml"), "scope = \"all\"\n").unwrap();
     let (ok, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &[], &[]);
@@ -1136,7 +1231,7 @@ fn hook_drafts_the_message_of_a_plain_commit() {
 
 #[test]
 fn hook_sees_what_commit_all_and_paths_will_commit() {
-    let (repo, bin) = repo_with_hook();
+    let (repo, bin) = repo_with_hook(&["--edit"]);
     git(repo.path(), &["reset", "-q"]);
     let (ok, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &["-a", "-v", "-s"], &[]);
     assert!(ok, "{stderr}");
@@ -1160,7 +1255,7 @@ fn hook_sees_what_commit_all_and_paths_will_commit() {
 
 #[test]
 fn hook_leaves_commits_that_have_a_message_alone() {
-    let (repo, bin) = repo_with_hook();
+    let (repo, bin) = repo_with_hook(&["--edit"]);
     let called = || bin.path().join("args.txt").exists();
 
     let (ok, _, stderr) = commit_with_hook(bin.path(), repo.path(), &["-m", "mine"], &[]);
@@ -1194,7 +1289,7 @@ fn hook_leaves_commits_that_have_a_message_alone() {
 
 #[test]
 fn hook_problems_never_stop_the_editor() {
-    let (repo, bin) = repo_with_hook();
+    let (repo, bin) = repo_with_hook(&["--edit"]);
     fake_claude(bin.path(), "not-signed-in.json");
     let (_, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &[], &[]);
     assert!(seen.is_some());
@@ -1211,7 +1306,7 @@ fn hook_problems_never_stop_the_editor() {
 
 #[test]
 fn hook_install_and_uninstall_only_touch_our_own_hook() {
-    let (repo, bin) = repo_with_hook();
+    let (repo, bin) = repo_with_hook(&["--edit"]);
     let hook = hook_path(repo.path());
     let run = |what: &str| {
         smith_with_bin(bin.path(), repo.path())
@@ -1260,7 +1355,9 @@ fn hook_install_follows_hooks_path_and_worktrees() {
     fake_claude(bin.path(), "success.json");
     let (ok, seen, stderr) = commit_with_hook(bin.path(), &tree, &["-a"], &[]);
     assert!(ok, "{stderr}");
-    assert!(seen.unwrap().starts_with("feat(cart): "));
+    assert_eq!(seen, None);
+    let message = git_output(&tree, &["log", "-1", "--format=%B"]);
+    assert!(message.starts_with("feat(cart): "), "{message}");
 
     git(repo.path(), &["config", "core.hooksPath", ".githooks"]);
     install(repo.path()).success();

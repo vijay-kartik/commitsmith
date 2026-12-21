@@ -1,5 +1,10 @@
-//! `smith hook`: a `prepare-commit-msg` hook that puts a drafted message in the editor that a
-//! plain `git commit` opens.
+//! `smith hook`: a `prepare-commit-msg` hook, so a plain `git commit` commits with a drafted
+//! message.
+//!
+//! git opens an editor after the hook and a hook can't stop that. So `smith hook install` also
+//! sets the repository's `core.editor` to a small script that accepts smith's draft as it is and
+//! opens the user's own editor for everything else. With `--edit` that part is left out, and the
+//! draft opens in the editor.
 //!
 //! This module installs and removes the hook script and edits git's message file. Drafting is
 //! done by the caller, which must never make the commit fail.
@@ -30,6 +35,33 @@ smith hook run "$@"
 [ $? -ne 130 ]
 "#;
 
+/// The editor script, in the git directory that worktrees share.
+const EDITOR_FILE: &str = "commitsmith-editor";
+
+/// The value of `core.editor`. git runs it in a shell, so it keeps working when the repository
+/// moves and in worktrees.
+const EDITOR_COMMAND: &str = r#"sh "$(git rev-parse --git-common-dir)/commitsmith-editor""#;
+
+/// Next to git's message file: a copy of the draft that the editor script accepts.
+const DRAFT_FILE: &str = "COMMITSMITH_DRAFT";
+
+/// It doesn't call smith, so rebases and other uses of the editor work without it too.
+const EDITOR_SCRIPT: &str = r#"#!/bin/sh
+# Installed by `smith hook install`. Remove it with `smith hook uninstall`.
+# Accepts the message smith just drafted; opens your own editor for anything else.
+draft="$(dirname "$1")/COMMITSMITH_DRAFT"
+if [ -f "$draft" ] && cmp -s "$draft" "$1"; then
+  rm -f "$draft"
+  exit 0
+fi
+editor=$(git config --get-all core.editor | grep -v commitsmith-editor | tail -n 1)
+if [ -z "$editor" ]; then
+  # What git would use without this repository's settings.
+  editor=$(unset GIT_DIR GIT_WORK_TREE; cd / && git var GIT_EDITOR) || exit 1
+fi
+eval "$editor \"\$@\""
+"#;
+
 /// What [`install`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Installed {
@@ -38,8 +70,85 @@ pub enum Installed {
 }
 
 /// Install the hook in the repository's hooks directory. A hook that smith didn't write is
-/// never touched.
-pub fn install(repo: &Repo) -> Result<Installed, Error> {
+/// never touched. With `edit`, drafts open in the editor instead of being committed as they are.
+pub fn install(repo: &Repo, edit: bool) -> Result<Installed, Error> {
+    let installed = install_hook(repo)?;
+    if edit {
+        remove_editor(repo)?;
+    } else {
+        install_editor(repo)?;
+    }
+    Ok(installed)
+}
+
+fn install_editor(repo: &Repo) -> Result<(), Error> {
+    let path = editor_path(repo)?;
+    std::fs::write(&path, EDITOR_SCRIPT)
+        .map_err(|e| Error::Other(anyhow::anyhow!("could not write {}: {e}", path.display())))?;
+    // Added last, so it wins over an editor that is already set here, which stays in place.
+    remove_editor_setting(repo)?;
+    git::run(
+        &repo.root,
+        ["config", "--local", "--add", "core.editor", EDITOR_COMMAND],
+    )?;
+    Ok(())
+}
+
+fn remove_editor(repo: &Repo) -> Result<(), Error> {
+    remove_editor_setting(repo)?;
+    let path = editor_path(repo)?;
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(Error::Other(anyhow::anyhow!(
+            "could not remove {}: {e}",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Take our value out of `core.editor` and leave any other.
+fn remove_editor_setting(repo: &Repo) -> Result<(), Error> {
+    let args = [
+        "config",
+        "--local",
+        "--unset-all",
+        "core.editor",
+        EDITOR_FILE,
+    ];
+    let out = git::run_raw(&repo.root, args, None)?;
+    // 5: there was nothing to remove.
+    if out.success() || out.code == Some(5) {
+        Ok(())
+    } else {
+        Err(git::failed(&args, &out))
+    }
+}
+
+fn editor_path(repo: &Repo) -> Result<PathBuf, Error> {
+    Ok(rev_parse_path(repo, &["rev-parse", "--git-common-dir"])?.join(EDITOR_FILE))
+}
+
+/// Whether git will hand the draft to our editor script, which commits it as it is.
+pub fn commits_draft(repo: &Repo) -> bool {
+    std::env::var_os("GIT_EDITOR").is_none()
+        && git::config_value(&repo.root, "core.editor").as_deref() == Some(EDITOR_COMMAND)
+}
+
+/// The user's own `core.editor`, without the one smith installs.
+pub fn user_core_editor(repo: &Repo) -> Option<String> {
+    let out = git::run_raw(&repo.root, ["config", "--get-all", "core.editor"], None).ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .rfind(|l| !l.contains(EDITOR_FILE))
+        .map(str::to_string)
+}
+
+/// Where the accepted draft for git's message `file` is kept.
+pub fn draft_path(file: &Path) -> PathBuf {
+    file.with_file_name(DRAFT_FILE)
+}
+
+fn install_hook(repo: &Repo) -> Result<Installed, Error> {
     let dir = hooks_dir(repo)?;
     if !belongs_to(repo, &dir)? {
         return Err(Error::Usage(format!(
@@ -79,8 +188,10 @@ pub fn install(repo: &Repo) -> Result<Installed, Error> {
     }
 }
 
-/// Remove the hook. Returns its path, or `None` when there is no hook.
+/// Remove the hook and the editor setting. Returns the hook's path, or `None` when there is no
+/// hook.
 pub fn uninstall(repo: &Repo) -> Result<Option<PathBuf>, Error> {
+    remove_editor(repo)?;
     let path = hooks_dir(repo)?.join(NAME);
     if path.symlink_metadata().is_err() {
         return Ok(None);
@@ -203,6 +314,21 @@ pub fn insert(file: &[u8], draft: &str, comment: &str, provider: &str) -> Vec<u8
     out
 }
 
+/// Only the message in git's file, without comments or a verbose diff. Nobody edits it before
+/// it is committed, and some `commit.cleanup` modes would keep them.
+pub fn message_only(file: &[u8], comment: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = file
+        .split_inclusive(|&b| b == b'\n')
+        .take_while(|l| !is_scissors(l, comment))
+        .filter(|l| !l.starts_with(comment.as_bytes()))
+        .flatten()
+        .copied()
+        .collect();
+    out.truncate(out.trim_ascii_end().len());
+    out.push(b'\n');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +374,18 @@ mod tests {
         assert_eq!(out, format!("feat: x\n\n{scissors}{NOTE}# Do not modify\n"));
         // `commit.status = false` writes no comments.
         assert_eq!(inserted("", "feat: x\n"), "feat: x\n\n");
+    }
+
+    #[test]
+    fn message_only_drops_comments_and_the_diff() {
+        let git = format!(
+            "\nSigned-off-by: A <a@b.c>\n{GIT}# ------------------------ >8 ------------------------\n+new\n"
+        );
+        let file = inserted(&git, "feat: x\n\n#12\n");
+        assert_eq!(
+            message_only(file.as_bytes(), "#"),
+            b"feat: x\n\n #12\n\nSigned-off-by: A <a@b.c>\n"
+        );
     }
 
     #[test]

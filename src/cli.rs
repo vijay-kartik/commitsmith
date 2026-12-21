@@ -31,7 +31,7 @@ pub enum Command {
     Config,
     /// Write a pull request title and description from the branch's commits.
     Pr(PrArgs),
-    /// Draft the message for a plain `git commit`, with a prepare-commit-msg hook.
+    /// Make a plain `git commit` use a drafted message, with a prepare-commit-msg hook.
     #[command(subcommand)]
     Hook(HookCommand),
 }
@@ -39,7 +39,11 @@ pub enum Command {
 #[derive(Debug, Subcommand)]
 pub enum HookCommand {
     /// Install the hook in this repository.
-    Install,
+    Install {
+        /// Open each draft in your editor before committing.
+        #[arg(long)]
+        edit: bool,
+    },
     /// Remove the hook that `smith hook install` wrote.
     Uninstall,
     /// What the hook calls: write a draft into git's message file.
@@ -249,7 +253,7 @@ mod tests {
         let cli = Cli::parse_from(["smith", "hook", "install"]);
         assert!(matches!(
             cli.command,
-            Some(Command::Hook(HookCommand::Install))
+            Some(Command::Hook(HookCommand::Install { edit: false }))
         ));
         let cli = Cli::parse_from([
             "smith",
