@@ -7,6 +7,7 @@ pub mod convention;
 pub mod doctor;
 pub mod error;
 pub mod git;
+pub mod hook;
 pub mod message;
 pub mod pr;
 pub mod process;

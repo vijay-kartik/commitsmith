@@ -31,6 +31,31 @@ pub enum Command {
     Config,
     /// Write a pull request title and description from the branch's commits.
     Pr(PrArgs),
+    /// Draft the message for a plain `git commit`, with a prepare-commit-msg hook.
+    #[command(subcommand)]
+    Hook(HookCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HookCommand {
+    /// Install the hook in this repository.
+    Install,
+    /// Remove the hook that `smith hook install` wrote.
+    Uninstall,
+    /// What the hook calls: write a draft into git's message file.
+    #[command(hide = true)]
+    Run(HookRunArgs),
+}
+
+/// The arguments git gives a prepare-commit-msg hook.
+#[derive(Debug, clap::Args)]
+pub struct HookRunArgs {
+    /// The file with the commit message.
+    pub file: PathBuf,
+    /// Where the message came from, when git already has one.
+    pub source: Option<String>,
+    /// The commit being amended or reused.
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -217,6 +242,27 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Doctor)));
         let cli = Cli::parse_from(["smith", "config"]);
         assert!(matches!(cli.command, Some(Command::Config)));
+    }
+
+    #[test]
+    fn hook_subcommands() {
+        let cli = Cli::parse_from(["smith", "hook", "install"]);
+        assert!(matches!(
+            cli.command,
+            Some(Command::Hook(HookCommand::Install))
+        ));
+        let cli = Cli::parse_from([
+            "smith",
+            "hook",
+            "run",
+            ".git/COMMIT_EDITMSG",
+            "commit",
+            "HEAD",
+        ]);
+        let Some(Command::Hook(HookCommand::Run(args))) = cli.command else {
+            panic!("not hook run");
+        };
+        assert_eq!(args.source.as_deref(), Some("commit"));
     }
 
     #[test]

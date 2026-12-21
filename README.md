@@ -113,6 +113,7 @@ smith --dry-run   # only print the message
 smith --yes       # commit the first draft without asking
 smith -v          # also show the diff, the claude command, timing and cost
 smith pr          # write a pull request title and description for the branch
+smith hook install   # draft the message for every plain `git commit` here
 smith --help
 ```
 
@@ -189,6 +190,31 @@ Use `instructions` in the config for rules the history doesn't show.
 
 Your diff is sent to Anthropic or OpenAI through your own `claude` or `codex` login; `smith`
 never sees an API key.
+
+## Git hook
+
+Prefer to keep typing `git commit`? Run this once in a repository:
+
+```
+smith hook install
+```
+
+It adds a `prepare-commit-msg` hook. From then on, a plain `git commit` opens your editor with a
+drafted message for what is being committed (`git commit -a` and `git commit <file>` work too).
+Edit it as you like and save to commit. **To cancel, delete the message**: closing the editor
+without changes commits the draft.
+
+- Commits that already have a message are left alone: `-m`, `-F`, `--amend`, `-c`, merges,
+  squashes, rebases, and templates with text of their own. So are commits that open no editor.
+- If no draft can be made (not logged in, offline, a timeout, or the secret check found
+  something), it says why and the editor opens as usual. The hook never blocks the commit.
+- `COMMITSMITH_HOOK=0 git commit` skips the draft once. Ctrl-C while it is drafting cancels the
+  commit.
+- The hook uses the settings below, except `scope`.
+- `smith hook uninstall` removes it.
+
+The hook goes where git looks for hooks, including a `core.hooksPath` inside the repository. If you
+already have a `prepare-commit-msg` hook, `smith` doesn't change it and shows the line to add.
 
 ## Pull request descriptions
 

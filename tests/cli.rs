@@ -1049,3 +1049,230 @@ fn pr_title_rules_follow_the_history() {
         assert!(!prompt.contains("Conventional Commits header"), "{prompt}");
     }
 }
+
+/// Run `git commit <args>` with the real hook, `smith` and the fake claude on PATH. The editor
+/// saves what it was shown to `<bin>/seen.txt` and changes nothing. Returns the exit status,
+/// what the editor saw (if it opened) and stderr.
+fn commit_with_hook(
+    bin: &Path,
+    repo: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (bool, Option<String>, String) {
+    let smith_dir = assert_cmd::cargo::cargo_bin("smith")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut paths = vec![bin.to_path_buf(), smith_dir];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let seen = bin.join("seen.txt");
+    let _ = std::fs::remove_file(&seen);
+    let _ = std::fs::remove_file(bin.join("args.txt"));
+    let editor = format!(
+        "f() {{ cp \"$1\" '{}'; }}; f",
+        seen.display().to_string().replace('\\', "/")
+    );
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "commit"])
+        .args(args)
+        .current_dir(repo)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env("COMMITSMITH_CONFIG", "")
+        .env_remove("COMMITSMITH_PROVIDER")
+        .env_remove("COMMITSMITH_MODEL")
+        .env("GIT_EDITOR", editor)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        std::fs::read_to_string(&seen).ok(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// A repository with the hook, one staged and one unstaged change, and a fake claude.
+fn repo_with_hook() -> (tempfile::TempDir, tempfile::TempDir) {
+    let repo = repo_with_change();
+    git(repo.path(), &["add", "-A"]);
+    std::fs::write(repo.path().join("later.txt"), "not yet\n").unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "success.json");
+    smith_with_bin(bin.path(), repo.path())
+        .args(["hook", "install"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("prepare-commit-msg"));
+    (repo, bin)
+}
+
+fn hook_path(repo: &Path) -> std::path::PathBuf {
+    repo.join(".git/hooks/prepare-commit-msg")
+}
+
+#[test]
+fn hook_drafts_the_message_of_a_plain_commit() {
+    let (repo, bin) = repo_with_hook();
+    // The hook describes what is staged, whatever the config says.
+    std::fs::write(repo.path().join(".commitsmith.toml"), "scope = \"all\"\n").unwrap();
+    let (ok, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &[], &[]);
+    assert!(ok, "{stderr}");
+    let seen = seen.unwrap();
+    assert!(seen.starts_with("feat(cart): "), "{seen}");
+    assert!(seen.contains("# Drafted by smith with claude."), "{seen}");
+    let message = git_output(repo.path(), &["log", "-1", "--format=%B"]);
+    assert!(message.starts_with("feat(cart): "), "{message}");
+    assert!(!message.contains("Drafted by"), "{message}");
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("a.txt"), "{prompt}");
+        assert!(!prompt.contains("later.txt"), "{prompt}");
+    }
+}
+
+#[test]
+fn hook_sees_what_commit_all_and_paths_will_commit() {
+    let (repo, bin) = repo_with_hook();
+    git(repo.path(), &["reset", "-q"]);
+    let (ok, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &["-a", "-v", "-s"], &[]);
+    assert!(ok, "{stderr}");
+    assert!(seen.unwrap().starts_with("feat(cart): "));
+    let message = git_output(repo.path(), &["log", "-1", "--format=%B"]);
+    assert!(message.contains("Signed-off-by: T"), "{message}");
+    assert!(!message.contains("diff --git"), "{message}");
+
+    std::fs::write(repo.path().join("a.txt"), "three\n").unwrap();
+    git(repo.path(), &["add", "later.txt"]);
+    let (ok, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &["a.txt"], &[]);
+    assert!(ok, "{stderr}");
+    assert!(seen.unwrap().starts_with("feat(cart): "));
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("+three"), "{prompt}");
+        assert!(!prompt.contains("later.txt"), "{prompt}");
+    }
+}
+
+#[test]
+fn hook_leaves_commits_that_have_a_message_alone() {
+    let (repo, bin) = repo_with_hook();
+    let called = || bin.path().join("args.txt").exists();
+
+    let (ok, _, stderr) = commit_with_hook(bin.path(), repo.path(), &["-m", "mine"], &[]);
+    assert!(ok, "{stderr}");
+    assert!(!called());
+    let (ok, seen, _) = commit_with_hook(bin.path(), repo.path(), &["--amend"], &[]);
+    assert!(ok && !called());
+    assert!(seen.unwrap().starts_with("mine\n"));
+
+    // No editor, no text and the off switch: git's own "empty message" ends these.
+    git(repo.path(), &["add", "-A"]);
+    let (ok, _, _) = commit_with_hook(bin.path(), repo.path(), &["--no-edit"], &[]);
+    assert!(!ok && !called());
+    let off = [("COMMITSMITH_HOOK", "0")];
+    let (ok, seen, _) = commit_with_hook(bin.path(), repo.path(), &[], &off);
+    assert!(!ok && !called());
+    assert!(!seen.unwrap().contains("smith"));
+
+    // A template with text of its own.
+    let template = bin.path().join("template.txt");
+    std::fs::write(&template, "Ticket:\n").unwrap();
+    let (_, seen, _) = commit_with_hook(
+        bin.path(),
+        repo.path(),
+        &["-t", template.to_str().unwrap()],
+        &[],
+    );
+    assert!(!called());
+    assert!(seen.unwrap().starts_with("Ticket:\n"));
+}
+
+#[test]
+fn hook_problems_never_stop_the_editor() {
+    let (repo, bin) = repo_with_hook();
+    fake_claude(bin.path(), "not-signed-in.json");
+    let (_, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &[], &[]);
+    assert!(seen.is_some());
+    assert!(stderr.contains("no drafted message"), "{stderr}");
+
+    fake_claude(bin.path(), "success.json");
+    std::fs::write(repo.path().join(".env"), "A=1\n").unwrap();
+    git(repo.path(), &["add", "-f", ".env"]);
+    let (_, seen, stderr) = commit_with_hook(bin.path(), repo.path(), &[], &[]);
+    assert!(seen.is_some());
+    assert!(!bin.path().join("args.txt").exists());
+    assert!(stderr.contains("the diff was not sent"), "{stderr}");
+}
+
+#[test]
+fn hook_install_and_uninstall_only_touch_our_own_hook() {
+    let (repo, bin) = repo_with_hook();
+    let hook = hook_path(repo.path());
+    let run = |what: &str| {
+        smith_with_bin(bin.path(), repo.path())
+            .args(["hook", what])
+            .assert()
+    };
+    run("install")
+        .success()
+        .stderr(predicate::str::contains("Already installed"));
+    run("uninstall").success();
+    assert!(!hook.exists());
+    run("uninstall")
+        .success()
+        .stderr(predicate::str::contains("not installed"));
+
+    std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+    run("install")
+        .code(2)
+        .stderr(predicate::str::contains("smith hook run \"$@\" || true"));
+    run("uninstall").code(2);
+    assert_eq!(
+        std::fs::read_to_string(&hook).unwrap(),
+        "#!/bin/sh\nexit 0\n"
+    );
+}
+
+#[test]
+fn hook_install_follows_hooks_path_and_worktrees() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    let install = |dir: &Path| {
+        smith_with_bin(bin.path(), dir)
+            .args(["hook", "install"])
+            .assert()
+    };
+    // git runs a worktree's hooks from the main repository.
+    let trees = tempfile::tempdir().unwrap();
+    let tree = trees.path().join("tree");
+    git(
+        repo.path(),
+        &["worktree", "add", "-q", tree.to_str().unwrap()],
+    );
+    install(&tree).success();
+    assert!(hook_path(repo.path()).exists());
+    std::fs::write(tree.join("a.txt"), "tree\n").unwrap();
+    fake_claude(bin.path(), "success.json");
+    let (ok, seen, stderr) = commit_with_hook(bin.path(), &tree, &["-a"], &[]);
+    assert!(ok, "{stderr}");
+    assert!(seen.unwrap().starts_with("feat(cart): "));
+
+    git(repo.path(), &["config", "core.hooksPath", ".githooks"]);
+    install(repo.path()).success();
+    assert!(repo.path().join(".githooks/prepare-commit-msg").exists());
+
+    let shared = trees.path().join("shared");
+    git(
+        repo.path(),
+        &["config", "core.hooksPath", shared.to_str().unwrap()],
+    );
+    install(repo.path())
+        .code(2)
+        .stderr(predicate::str::contains("other repositories"));
+    assert!(!shared.exists());
+}
