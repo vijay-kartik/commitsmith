@@ -2,20 +2,29 @@
 
 All notable changes to Commitsmith. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.3.0
+
+### New
 
 - `smith hook install` adds a `prepare-commit-msg` hook, so a plain `git commit` drafts a
-  message and commits with it, without opening the editor (`--edit` opens each draft first). Commits that already have a message are left alone, and a failed draft
-  never blocks the commit. `COMMITSMITH_HOOK=0` skips it once; `smith hook uninstall` removes it.
+  message and commits with it, without opening the editor (`--edit` opens each draft first).
+  Commits that already have a message are left alone, and a failed draft never blocks the commit. `COMMITSMITH_HOOK=0` skips it once; `smith hook uninstall` removes it.
 - `--style repo` (or `style = "repo"` in the config) learns the repository's style from its last 20
   commits and matches it: Conventional Commits, `area: subject` or plain sentences, scopes, tense,
   capitals, issue references and whether commits have bodies. A `Style:` line says what it found,
   and `smith pr` titles follow it too.
-- With the other styles the commit history is no longer read; before, the last 5 commit subjects
-  were part of the prompt.
 - Colors in the terminal: `smith doctor`, the status lines, the draft (type, scope, subject,
   headings), the menu and prompts, the commit result, `smith pr`, `smith config` and `--help`.
   Piped output is unchanged, and `NO_COLOR` turns colors off.
+
+### Changed
+
+- With styles other than `repo`, the commit history is no longer read; before, the last 5 commit subjects
+  were part of the prompt.
+
+### Docs
+
+- The GitHub Pages site shows `smith pr` with the new colored output.
 
 ## 0.2.0
 
