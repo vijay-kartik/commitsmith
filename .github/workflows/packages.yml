@@ -1,0 +1,140 @@
+name: Packages
+
+# Publishes a release that already exists on GitHub to the package managers:
+#   - the Homebrew tap  (<owner>/homebrew-tap,  Formula/commitsmith.rb)
+#   - the Scoop bucket  (<owner>/scoop-bucket,  bucket/commitsmith.json)
+#   - crates.io         (cargo publish)
+#
+# The Release workflow calls this after it publishes the GitHub Release for a tag. Run it by
+# hand (Actions > Packages > Run workflow) to publish a release again, or one made before
+# this workflow existed.
+#
+# Secrets (a missing one skips its step with a warning instead of failing the release):
+#   PACKAGES_TOKEN        fine-grained token with Contents: read and write on the tap and
+#                         bucket repositories
+#   CARGO_REGISTRY_TOKEN  crates.io API token with the publish-new and publish-update scopes
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag, for example v0.1.0
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
+  TAP_REPO: ${{ github.repository_owner }}/homebrew-tap
+  BUCKET_REPO: ${{ github.repository_owner }}/scoop-bucket
+
+jobs:
+  homebrew-scoop:
+    name: update Homebrew tap and Scoop bucket
+    runs-on: ubuntu-latest
+    env:
+      PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Skip prereleases and missing token
+        id: gate
+        shell: bash
+        run: |
+          if [[ "$TAG" == *-* ]]; then
+            echo "::notice::$TAG is a prerelease; leaving Homebrew and Scoop on the last stable release."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$PACKAGES_TOKEN" ]; then
+            echo "::warning::PACKAGES_TOKEN is not set, so the Homebrew tap and Scoop bucket were not updated."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the release checksums
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --dir sums
+
+      - name: Render the formula and the manifest
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          python3 packaging/render.py "$TAG" sums out "$GITHUB_REPOSITORY"
+          ruby -c out/Formula/commitsmith.rb
+          python3 -m json.tool out/bucket/commitsmith.json > /dev/null
+
+      - name: Push to the tap and the bucket
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          publish() {  # repo, file in out/, readme template
+            local repo="$1" file="$2" readme="$3" dir
+            dir="$(mktemp -d)"
+            git clone --quiet "https://x-access-token:${PACKAGES_TOKEN}@github.com/${repo}.git" "$dir"
+            # A new, empty repository has no branch yet: start main.
+            if ! git -C "$dir" rev-parse --verify --quiet HEAD > /dev/null; then
+              git -C "$dir" checkout --quiet -b main
+            fi
+            mkdir -p "$dir/$(dirname "$file")"
+            cp "out/$file" "$dir/$file"
+            if [ ! -f "$dir/README.md" ]; then cp "$readme" "$dir/README.md"; fi
+            git -C "$dir" add --all
+            if git -C "$dir" diff --cached --quiet; then
+              echo "$repo already has commitsmith $TAG"
+            else
+              git -C "$dir" commit --quiet -m "commitsmith ${TAG#v}"
+              git -C "$dir" push --quiet origin HEAD
+              echo "Pushed commitsmith $TAG to $repo"
+            fi
+          }
+          publish "$TAP_REPO" Formula/commitsmith.rb packaging/tap-README.md
+          publish "$BUCKET_REPO" bucket/commitsmith.json packaging/bucket-README.md
+
+  crates-io:
+    name: publish to crates.io
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Check token and whether this version is already published
+        id: gate
+        shell: bash
+        run: |
+          version="${TAG#v}"
+          crate="$(grep -m1 '^name' Cargo.toml | cut -d'"' -f2)"
+          status="$(curl -s -o /dev/null -w '%{http_code}' -A "${GITHUB_REPOSITORY} release workflow" \
+            "https://crates.io/api/v1/crates/$crate/$version")"
+          if [ "$status" = "200" ]; then
+            echo "::notice::$crate $version is already on crates.io."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::warning::CARGO_REGISTRY_TOKEN is not set, so $crate $version was not published to crates.io."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.gate.outputs.run == 'true'
+
+      - name: cargo publish
+        if: steps.gate.outputs.run == 'true'
+        run: cargo publish --locked

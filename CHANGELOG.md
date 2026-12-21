@@ -18,3 +18,6 @@ First release.
 - `smith doctor` checks git, claude and codex.
 - Binaries for Linux (x86_64, ARM64; static), macOS (Apple Silicon, Intel) and Windows (x64),
   with install scripts for each.
+- Packages: Homebrew (`brew install vijay-kartik/tap/commitsmith`), Scoop (the
+  `vijay-kartik/scoop-bucket` bucket) and crates.io (`cargo install commitsmith`), updated by
+  the release workflow on each tag.
