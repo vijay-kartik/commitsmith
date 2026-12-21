@@ -1002,7 +1002,7 @@ fn matches_area_prefixes_and_issue_footers() {
     let bin = tempfile::tempdir().unwrap();
     fake_claude(bin.path(), "success.json");
     answer_with_issue(bin.path(), "#77");
-    smith_with_bin(bin.path(), repo.path())
+    smith_committing(bin.path(), repo.path())
         .args(["--yes", "--all"])
         .assert()
         .success();
