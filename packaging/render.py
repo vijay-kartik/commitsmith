@@ -24,6 +24,8 @@ UNIX_TARGETS = [
     ("linux", "intel", "x86_64-unknown-linux-musl", "tar.gz"),
 ]
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
+# A release can go out without these builds; the formula then leaves them out.
+OPTIONAL_TARGETS = {"x86_64-apple-darwin"}
 
 
 def sha256(sums: pathlib.Path, asset: str) -> str:
@@ -45,6 +47,11 @@ def formula(version: str, repo: str, sums: pathlib.Path) -> str:
             if os_ != os_name:
                 continue
             asset = f"smith-{version}-{target}.{ext}"
+            if target in OPTIONAL_TARGETS and not (sums / f"{asset}.sha256").is_file():
+                print(f"render.py: no {target} build in this release; leaving it out")
+                if os_name == "macos" and cpu == "intel":
+                    inner.insert(0, "    depends_on arch: :arm64")
+                continue
             inner.append(
                 f"    on_{cpu} do\n"
                 f'      url "{base}/{asset}"\n'

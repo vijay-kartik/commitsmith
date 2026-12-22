@@ -59,6 +59,8 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos-latest
             archive: tar.gz
+          # Optional: when GitHub has no Mac runner free for it, the release goes out without it
+          # (see the release job's required list).
           - target: x86_64-apple-darwin
             os: macos-latest
             archive: tar.gz
@@ -137,8 +139,10 @@ jobs:
 
   release:
     name: publish GitHub Release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check-version, build]
+    # Runs even when a build failed or never got a runner; the next step decides whether the
+    # builds that are there are enough.
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.check-version.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -148,6 +152,22 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Check the required builds are there
+        shell: bash
+        run: |
+          # Every target but the Intel Mac one (marked optional in the build matrix).
+          required="x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-pc-windows-msvc"
+          missing=""
+          for t in $required; do
+            ls dist/smith-*-"$t".* > /dev/null 2>&1 || missing="$missing $t"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::No build for:$missing. Re-run the failed jobs to publish the release."
+            exit 1
+          fi
+          if ! ls dist/smith-*-x86_64-apple-darwin.* > /dev/null 2>&1; then
+            echo "::warning::No Intel Mac build; publishing the release without it."
+          fi
       - name: Add the install scripts
         run: cp install/install.sh install/install.ps1 dist/
       - name: Create release and upload assets
@@ -168,7 +188,7 @@ jobs:
   packages:
     name: package managers
     needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success' }}
     uses: ./.github/workflows/packages.yml
     with:
       tag: ${{ github.ref_name }}
