@@ -22,6 +22,12 @@ All notable changes to Commitsmith. Versions follow [Semantic Versioning](https:
 - With styles other than `repo`, the commit history is no longer read; before, the last 5 commit subjects
   were part of the prompt.
 
+### Packaging
+
+- The Intel Mac build is optional: when GitHub has no Mac runner free for it, the release, Homebrew
+  (Apple Silicon and Linux), Scoop and crates.io go out without it. The install script then tells
+  Intel Mac users to pick an earlier version or use `cargo install commitsmith`.
+
 ### Docs
 
 - The GitHub Pages site shows `smith pr` with the new colored output.

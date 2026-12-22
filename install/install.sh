@@ -52,7 +52,12 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 say "downloading smith $version for $target"
-curl -fsSL "$url" -o "$tmp/$name.tar.gz" || die "download failed: $url"
+if ! curl -fsSL "$url" -o "$tmp/$name.tar.gz"; then
+  if [ "$target" = "x86_64-apple-darwin" ]; then
+    die "download failed: $url (this release may have no Intel Mac build; try SMITH_VERSION=0.2.0, or cargo install commitsmith)"
+  fi
+  die "download failed: $url"
+fi
 curl -fsSL "$url.sha256" -o "$tmp/$name.tar.gz.sha256" || die "download failed: $url.sha256"
 
 expected="$(cut -d' ' -f1 < "$tmp/$name.tar.gz.sha256")"
