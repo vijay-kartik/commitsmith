@@ -48,7 +48,7 @@
 
   /* install box */
   .install { position: relative; max-width: 700px; margin: 0 auto; text-align: left; }
-  .tabs { display: flex; gap: 4px; margin-bottom: -1px; }
+  .tabs { display: flex; gap: 4px; margin-bottom: -1px; overflow-x: auto; }
   .tab { font: 500 14px var(--sans); color: var(--dim); background: transparent; border: 1px solid transparent; border-bottom: none; border-radius: 9px 9px 0 0; padding: 8px 14px; cursor: pointer; }
   .tab[aria-selected="true"] { color: var(--fg); background: var(--card); border-color: var(--line); }
   .cmd { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 0 12px 12px 12px; padding: 16px 16px 16px 20px; }
@@ -106,6 +106,8 @@
   .plat { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
   .plat h3 { margin: 0 0 6px; font-size: 16px; }
   .plat p { margin: 0 0 12px; color: var(--dim); font-size: 14.5px; }
+  .plat p.alt { margin: 12px 0 0; font-size: 13px; }
+  .plat p.alt a { color: var(--cyan); }
   .plat pre { white-space: pre-wrap; word-break: break-all; margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 12px 14px; font-size: 12.5px; overflow-x: auto; }
 
   /* cta + footer */
@@ -120,6 +122,7 @@
   footer a { color: var(--dim); }
 
   @media (max-width: 860px) {
+    .tab { flex: none; padding-left: 9px; padding-right: 9px; font-size: 13px; }
     .steps, .grid, .platforms, .split { grid-template-columns: minmax(0, 1fr); }
     nav .links a:not(.gh) { display: none; }
     section { padding: 56px 0; }
@@ -152,7 +155,8 @@
         <button class="tab" role="tab" aria-selected="true" data-os="brew">Homebrew</button>
         <button class="tab" role="tab" aria-selected="false" data-os="scoop">Scoop</button>
         <button class="tab" role="tab" aria-selected="false" data-os="cargo">Cargo</button>
-        <button class="tab" role="tab" aria-selected="false" data-os="unix">Script</button>
+        <button class="tab" role="tab" aria-selected="false" data-os="unix">Shell</button>
+        <button class="tab" role="tab" aria-selected="false" data-os="ps">PowerShell</button>
       </div>
       <div class="cmd">
         <pre id="cmd"><span class="p">$ </span><span id="cmdtext">brew install vijay-kartik/tap/commitsmith</span></pre>
@@ -245,7 +249,8 @@
 scoop install commitsmith</pre></div>
       <div class="plat"><h3>Cargo</h3><p>Any platform with Rust 1.85 or later.</p><pre>cargo install commitsmith</pre></div>
       <div class="plat"><h3>Script: macOS &amp; Linux</h3><p>No package manager needed.</p><pre>curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh</pre></div>
-      <div class="plat"><h3>Script: Windows</h3><p>PowerShell, x64.</p><pre>irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex</pre></div>
+      <div class="plat"><h3>Script: Windows</h3><p>PowerShell, x64.</p><pre>irm https://vijay-kartik.github.io/commitsmith/install.ps1 | iex</pre>
+        <p class="alt">Works where github.com is blocked: everything comes from this site. Or download <a href="install.ps1" download>install.ps1</a> and run it with <code>powershell -ExecutionPolicy Bypass -File install.ps1</code>, or take the <a href="download/smith-windows-x64.zip">zip</a> and put <code>smith.exe</code> on your PATH.</p></div>
     </div>
     <pre class="term" style="margin-top:18px"><span class="p">$ </span>smith doctor      <span class="c"># check that git, claude and codex are found</span>
 <span class="p">$ </span>smith             <span class="c"># write a message, review it, commit</span>
@@ -277,6 +282,7 @@ scoop install commitsmith</pre></div>
     brew: "brew install vijay-kartik/tap/commitsmith",
     scoop: "scoop bucket add commitsmith https://github.com/vijay-kartik/scoop-bucket; scoop install commitsmith",
     unix: "curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.sh | sh",
+    ps: "irm https://vijay-kartik.github.io/commitsmith/install.ps1 | iex",
     cargo: "cargo install commitsmith"
   };
   const text = document.getElementById("cmdtext");
@@ -285,10 +291,10 @@ scoop install commitsmith</pre></div>
   function pick(os) {
     tabs.forEach(t => t.setAttribute("aria-selected", String(t.dataset.os === os)));
     text.textContent = cmds[os];
-    prompt.textContent = os === "scoop" ? "PS> " : "$ ";
+    prompt.textContent = os === "scoop" || os === "ps" ? "PS> " : "$ ";
   }
   tabs.forEach(t => t.addEventListener("click", () => pick(t.dataset.os)));
-  if (/Win/.test(navigator.platform || navigator.userAgent)) pick("scoop");
+  if (/Win/.test(navigator.platform || navigator.userAgent)) pick("ps");
   const btn = document.getElementById("copy");
   btn.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(text.textContent); btn.textContent = "Copied"; }

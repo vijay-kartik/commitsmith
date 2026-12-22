@@ -76,10 +76,16 @@ curl -fsSL https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/insta
 **Install script, Windows (PowerShell)**
 
 ```
-irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex
+irm https://vijay-kartik.github.io/commitsmith/install.ps1 | iex
 ```
 
-The scripts download the right binary from the latest
+The Windows script and the build it installs come from the
+[website](https://vijay-kartik.github.io/commitsmith/#install), not github.com, so this works on
+company networks that block GitHub. If scripts are blocked too, download
+[smith-windows-x64.zip](https://vijay-kartik.github.io/commitsmith/download/smith-windows-x64.zip),
+unzip it and put `smith.exe` in a folder on your PATH.
+
+The scripts download the right binary of the latest
 [release](https://github.com/vijay-kartik/commitsmith/releases), check its SHA-256, and put it
 in `~/.local/bin` (Linux, macOS) or `%LOCALAPPDATA%\Programs\smith` (Windows, added to your
 PATH). Set `SMITH_VERSION` to pick a version and `SMITH_INSTALL_DIR` to pick the folder.
@@ -316,6 +322,8 @@ Linux, macOS and Windows. Release notes are in [CHANGELOG.md](CHANGELOG.md).
    - `CARGO_REGISTRY_TOKEN`: a crates.io token with the publish-new and publish-update scopes.
 
    To redo a release's packages, run Actions > Packages > Run workflow with the tag.
+5. When the Release run ends, the Pages workflow publishes the website again with the new Windows
+   build. To redo that, run Actions > Pages > Run workflow.
 
 ## License
 

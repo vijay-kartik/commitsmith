@@ -1,6 +1,9 @@
-# Install smith (Commitsmith) from GitHub Releases on Windows.
+# Install smith (Commitsmith) on Windows.
 #
-#   irm https://raw.githubusercontent.com/vijay-kartik/commitsmith/main/install/install.ps1 | iex
+#   irm https://vijay-kartik.github.io/commitsmith/install.ps1 | iex
+#
+# Everything comes from the website, which carries a copy of each release's Windows build, so this
+# also works on networks that block github.com.
 #
 # Settings (environment variables):
 #   SMITH_VERSION      version to install, for example 0.1.0 (default: the latest release)
@@ -8,8 +11,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$Repo = 'vijay-kartik/commitsmith'
-$BaseUrl = if ($env:SMITH_BASE_URL) { $env:SMITH_BASE_URL } else { "https://github.com/$Repo/releases" }
+$BaseUrl = if ($env:SMITH_BASE_URL) { $env:SMITH_BASE_URL } else { 'https://vijay-kartik.github.io/commitsmith' }
 $InstallDir = if ($env:SMITH_INSTALL_DIR) { $env:SMITH_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\smith' }
 $Target = 'x86_64-pc-windows-msvc'
 
@@ -17,12 +19,10 @@ if (-not [Environment]::Is64BitOperatingSystem) { throw 'smith needs 64-bit Wind
 
 $Version = $env:SMITH_VERSION
 if (-not $Version) {
-    $latest = Invoke-WebRequest -Uri "$BaseUrl/latest" -UseBasicParsing -MaximumRedirection 5
-    $Version = ($latest.BaseResponse.ResponseUri, $latest.BaseResponse.RequestMessage.RequestUri |
-        Where-Object { $_ } | Select-Object -First 1).AbsolutePath.Split('/')[-1]
+    $Version = "$(Invoke-RestMethod -Uri "$BaseUrl/latest.txt" -UseBasicParsing)".Trim()
+    if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "could not find the latest version at $BaseUrl" }
 }
 $Version = $Version.TrimStart('v')
-if (-not $Version -or $Version -eq 'latest') { throw "could not find the latest release at $BaseUrl" }
 
 $Name = "smith-$Version-$Target"
 $Url = "$BaseUrl/download/v$Version/$Name.zip"

@@ -1,4 +1,4 @@
-"""Serve a fake GitHub Releases page for testing the install scripts in CI.
+"""Serve a fake GitHub Releases page (install.sh) or website (install.ps1) for testing the install scripts in CI.
 
 Usage: python install/test-server.py <dir> <version> [port]
 
@@ -15,6 +15,12 @@ os.chdir(root)
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    # Not text, so the test covers `irm | iex` on a host that doesn't know the .ps1 type.
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".ps1": "application/octet-stream",
+    }
+
     def do_HEAD(self):
         self.route(head=True)
 

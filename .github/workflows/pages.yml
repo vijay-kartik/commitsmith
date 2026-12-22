@@ -1,10 +1,16 @@
 name: Pages
 
-# Publishes site/ (plus the README demo images) to GitHub Pages.
+# Publishes site/ (plus the README demo images) to GitHub Pages, with a copy of the Windows builds
+# from GitHub Releases, so Windows users can install where github.com is blocked.
 on:
   push:
     branches: [main]
-    paths: ["site/**", "docs/demo.gif", "docs/smith-pr.png", ".github/workflows/pages.yml"]
+    paths: ["site/**", "docs/demo.gif", "docs/smith-pr.png", "install/install.ps1", "install/site-downloads.sh", ".github/workflows/pages.yml"]
+  # After a version tag's Release run, to pick up the new build. This runs on main, which the
+  # github-pages environment requires; a job called from the tag's own run could not deploy.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -18,6 +24,9 @@ concurrency:
 
 jobs:
   deploy:
+    # Release also runs on pull requests, which publish nothing. Its result doesn't matter: a run
+    # counts as failed when only the optional Intel Mac build is missing.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -29,6 +38,10 @@ jobs:
           mkdir -p _site
           cp -R site/. _site/
           cp docs/demo.gif docs/smith-pr.png _site/
+      - name: Add the Windows downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: install/site-downloads.sh _site "$GITHUB_REPOSITORY"
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
