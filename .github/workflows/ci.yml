@@ -61,6 +61,9 @@ jobs:
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             cp "target/${{ matrix.target }}/release/smith.exe" "$dir/$name/"
             (cd "$dir" && 7z a -tzip "$name.zip" "$name" > /dev/null && sha256sum "$name.zip" > "$name.zip.sha256")
+            # install.ps1 reads the website's layout (see install/site-downloads.sh).
+            cp install/install.ps1 fake-release/
+            echo "$version" > fake-release/latest.txt
           else
             cp "target/${{ matrix.target }}/release/smith" "$dir/$name/"
             (cd "$dir" && tar -czf "$name.tar.gz" "$name" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
@@ -90,7 +93,7 @@ jobs:
           SMITH_BASE_URL: http://127.0.0.1:8765
           SMITH_INSTALL_DIR: ${{ runner.temp }}\smith-bin
         run: |
-          ./install/install.ps1
+          irm http://127.0.0.1:8765/install.ps1 | iex
           $out = & "$env:SMITH_INSTALL_DIR\smith.exe" --version
           if ($out -ne "smith $env:VERSION") { throw "unexpected version: $out" }
       - name: install.ps1 in Windows PowerShell 5.1
@@ -100,7 +103,7 @@ jobs:
           SMITH_BASE_URL: http://127.0.0.1:8765
           SMITH_INSTALL_DIR: ${{ runner.temp }}\smith-bin-51
         run: |
-          ./install/install.ps1
+          irm http://127.0.0.1:8765/install.ps1 | iex
           $out = & "$env:SMITH_INSTALL_DIR\smith.exe" --version
           if ($out -ne "smith $env:VERSION") { throw "unexpected version: $out" }
 

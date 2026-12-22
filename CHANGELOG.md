@@ -2,6 +2,14 @@
 
 All notable changes to Commitsmith. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Packaging
+
+- Windows: the install script and the builds it downloads now come from the website
+  (`irm https://vijay-kartik.github.io/commitsmith/install.ps1 | iex`), so installing works on
+  networks that block github.com. The website also links the zip for installing by hand.
+
 ## 0.3.0
 
 ### New
