@@ -90,8 +90,12 @@ jobs:
         id: package
         shell: bash
         run: |
+          # Builds that aren't for a tag use the Cargo.toml version, so the archive and the
+          # folder inside it are named as in a release (the package checks rely on that).
           version="${GITHUB_REF_NAME#v}"
-          if [ "$GITHUB_REF_TYPE" != "tag" ]; then version="dev-${GITHUB_SHA::7}"; fi
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          fi
           name="smith-${version}-${{ matrix.target }}"
           mkdir -p "dist/$name"
           bin="smith"
@@ -221,12 +225,8 @@ jobs:
           set -euo pipefail
           version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          # The artifacts are named smith-dev-<sha>-...; give them release names.
           mkdir -p rel
-          for f in dist/*; do
-            base="$(basename "$f" | sed -E "s/^smith-dev-[0-9a-f]+-/smith-$version-/")"
-            cp "$f" "rel/$base"
-          done
+          cp dist/* rel/
           ls -l rel
           python3 packaging/render.py "$version" rel out "$GITHUB_REPOSITORY"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/v$version"
