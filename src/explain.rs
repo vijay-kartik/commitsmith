@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::git::{Changes, Repo, Source};
+use crate::message::{WRAP_WIDTH, wrap};
 use crate::prompt::is_english;
 
 /// Most points we accept. The explanation is meant to be read at a glance.
@@ -87,13 +88,14 @@ impl Explanation {
         Ok(Explanation { summary, points })
     }
 
-    /// The summary, a blank line, then the points as a `- ` list.
+    /// The summary, a blank line, then the points as a `- ` list, wrapped at 72 columns
+    /// like a commit body.
     pub fn render(&self) -> String {
-        let mut s = format!("{}\n", self.summary);
+        let mut s = format!("{}\n", wrap(&self.summary, WRAP_WIDTH));
         if !self.points.is_empty() {
             s.push('\n');
             for p in &self.points {
-                let _ = writeln!(s, "- {p}");
+                let _ = writeln!(s, "{}", wrap(&format!("- {p}"), WRAP_WIDTH));
             }
         }
         s
@@ -215,6 +217,18 @@ mod tests {
         );
         let e = explain(json!({"summary": "Fixes a typo.", "points": []})).unwrap();
         assert_eq!(e.render(), "Fixes a typo.\n");
+        let long = "word ".repeat(30);
+        let e = explain(json!({"summary": long, "points": [long]})).unwrap();
+        let text = e.render();
+        assert!(
+            text.lines().all(|l| l.chars().count() <= WRAP_WIDTH),
+            "{text}"
+        );
+        assert!(text.contains("\n\n- word"), "{text}");
+        assert!(
+            text.contains("\n  word"),
+            "points keep a hanging indent: {text}"
+        );
     }
 
     #[test]
