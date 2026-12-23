@@ -118,6 +118,7 @@ smith             # write a commit message, review it, and commit
 smith --dry-run   # only print the message
 smith --yes       # commit the first draft without asking
 smith -v          # also show the diff, the claude command, timing and cost
+smith explain     # explain in plain words what the uncommitted changes do
 smith pr          # write a pull request title and description for the branch
 smith hook install   # make a plain `git commit` here use a drafted message
 smith --help
@@ -196,6 +197,30 @@ Use `instructions` in the config for rules the history doesn't show.
 
 Your diff is sent to Anthropic or OpenAI through your own `claude` or `codex` login; `smith`
 never sees an API key.
+
+## Explaining your changes
+
+`smith explain` tells you what your uncommitted changes are about, without writing a commit
+message or committing anything. It sends the same changes `smith` would describe (what's staged,
+or everything if nothing is; `--scope` picks), and prints a short summary and a few points:
+
+```
+$ smith explain
+✔ Repo: shop (feat/cart)
+✔ Changes: 2 files changed (+41 -3)
+
+Saves the cart in `localStorage` and restores it on page load, so items survive a refresh.
+
+- Add `saveCart()` and `loadCart()` in `cart.js`
+- Clear the stored cart after checkout
+- `console.log` left in `loadCart()`
+```
+
+It points out what a reviewer should notice, such as a changed public API, a new setting or
+leftover debug output. `--json` prints `summary`, `points`, `text`, `provider` and `files`.
+`--provider`, `--model`, `--hint`, `--scope`, `--no-secret-check`, `-C` and `-v` work as for
+commits, and so do the settings below except `style` and `instructions`. Because it changes
+nothing, it also runs during a merge or rebase.
 
 ## Git hook
 
