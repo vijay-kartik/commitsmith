@@ -6,6 +6,7 @@ pub mod config;
 pub mod convention;
 pub mod doctor;
 pub mod error;
+pub mod explain;
 pub mod git;
 pub mod hook;
 pub mod message;

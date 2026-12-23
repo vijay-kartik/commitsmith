@@ -700,6 +700,127 @@ fn secrets_stop_the_run_unless_allowed() {
         .success();
 }
 
+const EXPLANATION: &str =
+    "Adds a second line to `a.txt`.\n\n- Append `two` after `one`\n- Nothing else changes\n";
+
+#[test]
+fn explain_prints_an_explanation_and_commits_nothing() {
+    let repo = repo_with_change();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "explain-success.json");
+    let head = git_output(repo.path(), &["rev-parse", "HEAD"]);
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["explain", "--hint", "line work"])
+        .assert()
+        .success()
+        .stdout(EXPLANATION)
+        .stderr(
+            predicate::str::contains("Changes: 1 file changed (+1 -0)")
+                .and(predicate::str::contains("Asking claude"))
+                .and(predicate::str::contains("Nothing was committed").not()),
+        );
+
+    assert_eq!(git_output(repo.path(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        git_output(repo.path(), &["diff", "--cached", "--name-only"]),
+        ""
+    );
+
+    let args = std::fs::read_to_string(bin.path().join("args.txt")).unwrap();
+    assert!(
+        args.contains("explain uncommitted code changes"),
+        "system prompt: {args}"
+    );
+    assert!(args.contains("\"points\""), "schema: {args}");
+
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(
+            prompt.contains("Explain what the uncommitted changes"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("+two"), "{prompt}");
+        assert!(prompt.contains("line work"), "{prompt}");
+    }
+}
+
+#[test]
+fn explain_json_and_staged_scope() {
+    let repo = repo_with_change();
+    std::fs::write(repo.path().join("b.txt"), "new\n").unwrap();
+    git(repo.path(), &["add", "b.txt"]);
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "explain-success.json");
+
+    let out = smith_with_bin(bin.path(), repo.path())
+        .args(["explain", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["summary"], "Adds a second line to `a.txt`.");
+    assert_eq!(v["points"][0], "Append `two` after `one`");
+    assert_eq!(v["text"], EXPLANATION);
+    assert_eq!(v["provider"], "claude");
+    // Something is staged, so only the staged file is explained.
+    assert_eq!(v["files"], 1);
+
+    #[cfg(unix)]
+    {
+        let prompt = std::fs::read_to_string(bin.path().join("prompt.txt")).unwrap();
+        assert!(prompt.contains("+new"), "{prompt}");
+        assert!(!prompt.contains("+two"), "{prompt}");
+    }
+
+    smith_with_bin(bin.path(), repo.path())
+        .args(["explain", "--json", "--scope", "all"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"files\": 2"));
+}
+
+#[test]
+fn explain_with_clean_tree_exits_3() {
+    let repo = repo_with_change();
+    git(repo.path(), &["checkout", "--", "a.txt"]);
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "explain-success.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("explain")
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains(
+            "no uncommitted changes to explain",
+        ));
+}
+
+#[test]
+fn explain_stops_on_secrets_unless_allowed() {
+    let repo = repo_with_change();
+    let key = format!("AKIA{}", "QWERTYUIOPASDFGH");
+    std::fs::write(repo.path().join("a.txt"), format!("one\nkey = {key}\n")).unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    fake_claude(bin.path(), "explain-success.json");
+
+    smith_with_bin(bin.path(), repo.path())
+        .arg("explain")
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::contains("a.txt:2: AWS access key"));
+    assert!(!bin.path().join("args.txt").exists(), "claude was called");
+    smith_with_bin(bin.path(), repo.path())
+        .args(["explain", "--no-secret-check"])
+        .assert()
+        .success()
+        .stdout(EXPLANATION);
+}
+
 /// A repo whose `main` has one commit and whose `feat/cart` branch adds two more.
 fn repo_with_branch() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();

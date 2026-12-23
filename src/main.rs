@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use clap::Parser;
 use commitsmith::cli::{
-    Cli, Command, GenerateArgs, HookCommand, HookRunArgs, PrArgs, Scope, Style,
+    Cli, Command, ExplainArgs, GenerateArgs, HookCommand, HookRunArgs, PrArgs, Scope, Style,
 };
 use commitsmith::config::{Config, Layers};
 use commitsmith::convention::{Convention, HISTORY};
 use commitsmith::doctor;
 use commitsmith::error::{Error, ExitCode};
+use commitsmith::explain::{self, Explanation};
 use commitsmith::git::commit::Committed;
 use commitsmith::git::{self, Changes, CollectOptions, Repo};
 use commitsmith::hook::{self, Installed};
@@ -30,6 +31,7 @@ fn main() -> StdExitCode {
     let result = match cli.command {
         Some(Command::Doctor) => run_doctor(),
         Some(Command::Config) => run_config(&cli.generate),
+        Some(Command::Explain(ref args)) => run_explain(args, &cli.generate),
         Some(Command::Pr(ref args)) => run_pr(args, &cli.generate),
         Some(Command::Hook(HookCommand::Install { edit })) => run_hook_install(edit, &cli.generate),
         Some(Command::Hook(HookCommand::Uninstall)) => run_hook_uninstall(&cli.generate),
@@ -179,6 +181,104 @@ fn run_generate(args: &GenerateArgs) -> Result<ExitCode, Error> {
             Ok(ExitCode::Ok)
         }
         Outcome::Quit => Err(Error::Cancelled),
+    }
+}
+
+/// `smith explain`: explain the uncommitted changes in plain words. Read-only: nothing is
+/// staged or committed, so it also works during a merge or rebase.
+/// `top` holds the flags given before `explain`.
+fn run_explain(explain_args: &ExplainArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
+    let args = explain_args.generate_args(top);
+    let repo = Repo::discover(&start_dir(&args)?)?;
+    let (layers, _) = Layers::load(Some(&repo.root))?;
+    let config = Config::resolve(&layers, &args)?;
+    let changes = match git::changes::collect(
+        &repo,
+        &CollectOptions {
+            scope: config.scope.value,
+            stage_all: false,
+            max_file_bytes: config.max_file_bytes.value,
+            max_diff_bytes: config.max_diff_bytes.value,
+            exclude: config.exclude.value.clone(),
+        },
+    ) {
+        Err(Error::NothingToCommit(m)) if m == "there are no changes to commit" => {
+            return Err(Error::NothingToCommit(
+                "there are no uncommitted changes to explain".into(),
+            ));
+        }
+        other => other?,
+    };
+
+    let paint = Paint::stderr();
+    eprintln!("{}Repo: {}", paint.check(), paint.repo(&repo));
+    eprintln!("{}Changes: {}", paint.check(), paint.summary(&changes));
+    if args.verbose {
+        eprint!("\n{}", changes.overview());
+        if changes.truncated {
+            eprintln!("(diff cut to fit the size budget)");
+        }
+        eprint!("\n{}", changes.diff);
+        if !changes.diff.ends_with('\n') {
+            eprintln!();
+        }
+        eprintln!();
+    }
+
+    let interactive = !args.json && ui::is_interactive();
+    if interactive {
+        ui::install_ctrlc_handler();
+    }
+    let provider = provider::select(config.provider.value)?;
+    if config.secret_check.value {
+        check_secrets(&changes, provider.name(), interactive)?;
+    }
+
+    let prompt = explain::build_prompt(&explain::PromptInput {
+        repo: &repo,
+        changes: &changes,
+        hint: args.hint.as_deref(),
+        language: &config.language.value,
+    });
+    let spinner = ui::Spinner::start(&format!("Asking {}…", provider.name()), !args.verbose);
+    let generated = provider::generate_validated(
+        provider.as_ref(),
+        GenerateRequest {
+            repo_root: &repo.root,
+            system: explain::SYSTEM,
+            prompt,
+            schema: explain::schema(),
+            model: config.model.value.as_deref(),
+            timeout: Duration::from_secs(config.timeout_secs.value),
+            verbose: args.verbose,
+        },
+        explain::from_json,
+    );
+    spinner.finish();
+    let generated = generated?;
+    if args.verbose {
+        for d in &generated.details {
+            eprintln!("{d}");
+        }
+    }
+    print_explanation(&args, provider.name(), &changes, &generated.message);
+    Ok(ExitCode::Ok)
+}
+
+/// The explanation on stdout, or JSON with `--json`. Status stays on stderr.
+fn print_explanation(args: &GenerateArgs, provider: &str, changes: &Changes, e: &Explanation) {
+    if args.json {
+        let out = serde_json::json!({
+            "summary": e.summary,
+            "points": e.points,
+            "text": e.render(),
+            "provider": provider,
+            "files": changes.files.len(),
+        });
+        println!("{out:#}");
+    } else {
+        eprintln!();
+        print!("{}", e.render());
     }
 }
 

@@ -29,6 +29,8 @@ pub enum Command {
     Doctor,
     /// Show the settings in effect and where each one comes from.
     Config,
+    /// Explain in plain words what the uncommitted changes do. Nothing is committed.
+    Explain(ExplainArgs),
     /// Write a pull request title and description from the branch's commits.
     Pr(PrArgs),
     /// Make a plain `git commit` use a drafted message, with a prepare-commit-msg hook.
@@ -60,6 +62,63 @@ pub struct HookRunArgs {
     pub source: Option<String>,
     /// The commit being amended or reused.
     pub commit: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ExplainArgs {
+    /// Which CLI to call [default: auto].
+    #[arg(short, long, value_enum)]
+    pub provider: Option<ProviderChoice>,
+
+    /// Model name passed through to the provider.
+    #[arg(short, long)]
+    pub model: Option<String>,
+
+    /// Which changes to explain [default: auto].
+    #[arg(long, value_enum)]
+    pub scope: Option<Scope>,
+
+    /// Extra context for the explanation.
+    #[arg(long)]
+    pub hint: Option<String>,
+
+    /// Print the result as JSON (for scripts).
+    #[arg(long)]
+    pub json: bool,
+
+    /// Send the diff even if it seems to contain secrets.
+    #[arg(long)]
+    pub no_secret_check: bool,
+
+    /// Run as if started in PATH.
+    #[arg(short = 'C', value_name = "PATH")]
+    pub directory: Option<PathBuf>,
+
+    /// Also show the diff, the provider command and timing.
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+impl ExplainArgs {
+    /// The shared settings, in the shape the config resolver takes. `top` holds the flags
+    /// given before `explain` (as in `smith -C repo explain`); flags after `explain` win.
+    pub fn generate_args(&self, top: &GenerateArgs) -> GenerateArgs {
+        GenerateArgs {
+            provider: self.provider.or(top.provider),
+            model: self.model.clone().or_else(|| top.model.clone()),
+            scope: self.scope.or(top.scope),
+            all: false,
+            style: None,
+            hint: self.hint.clone().or_else(|| top.hint.clone()),
+            yes: false,
+            dry_run: false,
+            json: self.json || top.json,
+            force: false,
+            no_secret_check: self.no_secret_check || top.no_secret_check,
+            directory: self.directory.clone().or_else(|| top.directory.clone()),
+            verbose: self.verbose || top.verbose,
+        }
+    }
 }
 
 #[derive(Debug, clap::Args)]
@@ -284,5 +343,26 @@ mod tests {
         assert_eq!(g.provider, Some(ProviderChoice::Codex));
         assert_eq!(g.directory, Some(PathBuf::from("repo")));
         assert_eq!(g.scope, None);
+    }
+
+    #[test]
+    fn explain_subcommand() {
+        let cli = Cli::parse_from([
+            "smith", "-C", "repo", "--scope", "all", "explain", "-p", "codex", "--json",
+        ]);
+        let Some(Command::Explain(args)) = &cli.command else {
+            panic!("not explain");
+        };
+        let g = args.generate_args(&cli.generate);
+        assert_eq!(g.provider, Some(ProviderChoice::Codex));
+        assert_eq!(g.scope, Some(Scope::All));
+        assert_eq!(g.directory, Some(PathBuf::from("repo")));
+        assert!(g.json);
+        assert!(!g.yes);
+        let cli = Cli::parse_from(["smith", "explain", "--scope", "staged"]);
+        let Some(Command::Explain(args)) = &cli.command else {
+            panic!("not explain");
+        };
+        assert_eq!(args.scope, Some(Scope::Staged));
     }
 }
