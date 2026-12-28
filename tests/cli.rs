@@ -1494,3 +1494,124 @@ fn hook_install_follows_hooks_path_and_worktrees() {
         .stderr(predicate::str::contains("other repositories"));
     assert!(!shared.exists());
 }
+
+/// A repo with one commit (`tracked.txt`) and some untracked files.
+fn repo_for_ignore() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("tracked.txt"), "t\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "chore: start"]);
+    for file in ["a.log", "app/b.log", "app/build/out.bin", "vendor/lib/x.js"] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x\n").unwrap();
+    }
+    dir
+}
+
+fn smith_ignore(repo: &Path) -> Command {
+    let mut cmd = Command::cargo_bin("smith").unwrap();
+    cmd.env("COMMITSMITH_CONFIG", "")
+        .env("NO_COLOR", "1")
+        .current_dir(repo)
+        .arg("ignore");
+    cmd
+}
+
+fn gitignore(repo: &Path) -> String {
+    std::fs::read_to_string(repo.join(".gitignore")).unwrap_or_default()
+}
+
+#[test]
+fn ignore_creates_gitignore_and_adds_matching_patterns() {
+    let repo = repo_for_ignore();
+    smith_ignore(repo.path())
+        .args(["*.log", "vendor/"])
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::contains("Added *.log to .gitignore (matches 2 paths)")
+                .and(predicate::str::contains("Added vendor/ to .gitignore")),
+        );
+    assert_eq!(gitignore(repo.path()), "*.log\nvendor/\n");
+    assert_eq!(
+        git_output(repo.path(), &["status", "--porcelain"]),
+        "?? .gitignore\n?? app/\n"
+    );
+}
+
+#[test]
+fn ignore_adds_nothing_when_a_pattern_matches_nothing() {
+    let repo = repo_for_ignore();
+    std::fs::write(repo.path().join(".gitignore"), "/target").unwrap();
+    smith_ignore(repo.path())
+        .args(["a.log", "missing/"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains(
+            "nothing here matches `missing/`, so nothing was added",
+        ));
+    assert_eq!(gitignore(repo.path()), "/target");
+}
+
+#[test]
+fn ignore_skips_what_existing_rules_already_ignore() {
+    let repo = repo_for_ignore();
+    std::fs::write(repo.path().join(".gitignore"), "*.log\nvendor/\n").unwrap();
+    smith_ignore(repo.path())
+        .args(["*.log", "app/b.log", "vendor/lib/x.js"])
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::contains("*.log is already in .gitignore (line 1)")
+                .and(predicate::str::contains(
+                    "app/b.log: nothing to add, the 1 path it matches is already ignored by .gitignore:1 (*.log)",
+                ))
+                .and(predicate::str::contains("already ignored by .gitignore:2 (vendor/)")),
+        );
+    assert_eq!(gitignore(repo.path()), "*.log\nvendor/\n");
+}
+
+#[test]
+fn ignore_says_what_was_partly_ignored_or_un_ignored() {
+    let repo = repo_for_ignore();
+    std::fs::write(repo.path().join(".gitignore"), "a.log\n!app/b.log\n").unwrap();
+    smith_ignore(repo.path())
+        .arg("*.log")
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::contains("1 of them was already ignored by .gitignore:1 (a.log)").and(
+                predicate::str::contains("app/b.log is un-ignored by .gitignore:2 (!app/b.log)"),
+            ),
+        );
+    assert_eq!(gitignore(repo.path()), "a.log\n!app/b.log\n*.log\n");
+}
+
+#[test]
+fn ignore_from_a_subdirectory_anchors_the_pattern_there() {
+    let repo = repo_for_ignore();
+    let mut cmd = smith_ignore(&repo.path().join("app"));
+    cmd.arg("build/").assert().success();
+    assert_eq!(gitignore(repo.path()), "app/build/\n");
+}
+
+#[test]
+fn ignore_dry_run_and_tracked_files() {
+    let repo = repo_for_ignore();
+    smith_ignore(repo.path())
+        .args(["tracked.txt", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::contains("Would add tracked.txt")
+                .and(predicate::str::contains(
+                    "git rm -r --cached -- tracked.txt",
+                ))
+                .and(predicate::str::contains("Dry run")),
+        );
+    assert!(!repo.path().join(".gitignore").exists());
+    smith_ignore(repo.path()).arg("!a.log").assert().code(2);
+}

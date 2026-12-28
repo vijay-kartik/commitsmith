@@ -9,6 +9,11 @@ All notable changes to Commitsmith. Versions follow [Semantic Versioning](https:
 - `smith explain` explains in plain words what the uncommitted changes do: a short summary and
   a few points, including anything a reviewer should notice. It commits nothing. `--json`,
   `--scope`, `--hint`, `--provider` and `--model` work as for commits.
+- `smith ignore <pattern>...` adds files, directories or gitignore patterns to the top
+  `.gitignore`, only when something in the working tree matches them. Patterns that are already
+  listed, or whose matches existing rules already ignore, aren't added again; smith names the
+  rule. Tracked files are pointed out with the command to untrack them. `--dry-run` shows what
+  would change.
 
 ### Packaging
 
