@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use clap::Parser;
 use commitsmith::cli::{
-    Cli, Command, ExplainArgs, GenerateArgs, HookCommand, HookRunArgs, PrArgs, Scope, Style,
+    Cli, Command, ExplainArgs, GenerateArgs, HookCommand, HookRunArgs, IgnoreArgs, PrArgs, Scope,
+    Style,
 };
 use commitsmith::config::{Config, Layers};
 use commitsmith::convention::{Convention, HISTORY};
@@ -14,6 +15,7 @@ use commitsmith::explain::{self, Explanation};
 use commitsmith::git::commit::Committed;
 use commitsmith::git::{self, Changes, CollectOptions, Repo};
 use commitsmith::hook::{self, Installed};
+use commitsmith::ignore::{self, Action};
 use commitsmith::message::{self, CommitMessage};
 use commitsmith::pr::{self, PrDescription};
 use commitsmith::process;
@@ -33,6 +35,7 @@ fn main() -> StdExitCode {
         Some(Command::Config) => run_config(&cli.generate),
         Some(Command::Explain(ref args)) => run_explain(args, &cli.generate),
         Some(Command::Pr(ref args)) => run_pr(args, &cli.generate),
+        Some(Command::Ignore(ref args)) => run_ignore(args, &cli.generate),
         Some(Command::Hook(HookCommand::Install { edit })) => run_hook_install(edit, &cli.generate),
         Some(Command::Hook(HookCommand::Uninstall)) => run_hook_uninstall(&cli.generate),
         Some(Command::Hook(HookCommand::Run(ref args))) => run_hook(args, &cli.generate),
@@ -450,6 +453,111 @@ fn run_pr(pr_args: &PrArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
         }
         Outcome::Quit => Err(Error::Cancelled),
     }
+}
+
+/// `smith ignore`: add patterns to the top `.gitignore`, only when something matches them.
+/// `top` holds the flags given before `ignore`.
+fn run_ignore(args: &IgnoreArgs, top: &GenerateArgs) -> Result<ExitCode, Error> {
+    let start = match args.directory.clone().or_else(|| top.directory.clone()) {
+        Some(dir) => dir,
+        None => std::env::current_dir()
+            .map_err(|e| Error::Usage(format!("can't read the current directory: {e}")))?,
+    };
+    let dry_run = args.dry_run || top.dry_run;
+    let repo = Repo::discover(&start)?;
+    let plans = ignore::plan(&repo, &start, &args.patterns)?;
+    if !dry_run {
+        ignore::apply(&repo, &plans)?;
+    }
+    let paint = Paint::stderr();
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+
+    for plan in &plans {
+        let line = paint.cyan(&plan.line);
+        let n = plan.matches.len();
+        match &plan.action {
+            Action::Listed { line: at } => eprintln!(
+                "{}{line} is already in {} (line {at}); nothing to add.",
+                paint.check(),
+                ignore::FILE
+            ),
+            Action::Covered => {
+                let rules: Vec<String> =
+                    plan.covering_rules().iter().map(|r| r.describe()).collect();
+                let what = if n == 1 {
+                    "the 1 path it matches is".to_string()
+                } else {
+                    format!("all {n} paths it matches are")
+                };
+                eprintln!(
+                    "{}{line}: nothing to add, {what} already ignored by {}.",
+                    paint.check(),
+                    rules.join(", ")
+                );
+            }
+            Action::Add => {
+                let verb = if dry_run { "Would add" } else { "Added" };
+                eprintln!(
+                    "{}{verb} {line} to {} (matches {})",
+                    paint.check(),
+                    ignore::FILE,
+                    count(n, "path")
+                );
+                let covered = plan.matches.iter().filter(|m| m.covered()).count();
+                if covered > 0 {
+                    let rules: Vec<String> =
+                        plan.covering_rules().iter().map(|r| r.describe()).collect();
+                    eprintln!(
+                        "  {covered} of them {} already ignored by {}.",
+                        if covered == 1 { "was" } else { "were" },
+                        rules.join(", ")
+                    );
+                }
+                let kept: Vec<_> = plan.matches.iter().filter(|m| m.kept()).collect();
+                if let Some(first) = kept.first() {
+                    let rule = first
+                        .rule
+                        .as_ref()
+                        .map(|r| r.describe())
+                        .unwrap_or_default();
+                    eprintln!(
+                        "{}{} un-ignored by {rule}; the new line comes after it, so {} ignored.",
+                        paint.warn(),
+                        if kept.len() == 1 {
+                            format!("{} is", first.display())
+                        } else {
+                            format!("{} paths are", kept.len())
+                        },
+                        if kept.len() == 1 {
+                            "it will be"
+                        } else {
+                            "they will be"
+                        },
+                    );
+                }
+            }
+        }
+        let tracked = plan.tracked();
+        if !tracked.is_empty() {
+            let shown: Vec<String> = tracked.iter().take(3).map(|m| m.display()).collect();
+            let more = if tracked.len() > 3 { " …" } else { "" };
+            eprintln!(
+                "{}{} tracked by git, and ignoring doesn't untrack. To stop tracking: git rm -r --cached -- {}{more}",
+                paint.warn(),
+                if tracked.len() == 1 {
+                    "1 matching file is".to_string()
+                } else {
+                    format!("{} matching files are", tracked.len())
+                },
+                shown.join(" ")
+            );
+        }
+    }
+
+    if dry_run {
+        eprintln!("Dry run: {} was not changed.", ignore::FILE);
+    }
+    Ok(ExitCode::Ok)
 }
 
 fn run_hook_install(edit: bool, args: &GenerateArgs) -> Result<ExitCode, Error> {

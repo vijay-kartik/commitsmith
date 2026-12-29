@@ -33,6 +33,8 @@ pub enum Command {
     Explain(ExplainArgs),
     /// Write a pull request title and description from the branch's commits.
     Pr(PrArgs),
+    /// Add files, directories or patterns to .gitignore, if something here matches them.
+    Ignore(IgnoreArgs),
     /// Make a plain `git commit` use a drafted message, with a prepare-commit-msg hook.
     #[command(subcommand)]
     Hook(HookCommand),
@@ -119,6 +121,21 @@ impl ExplainArgs {
             verbose: self.verbose || top.verbose,
         }
     }
+}
+
+#[derive(Debug, clap::Args)]
+pub struct IgnoreArgs {
+    /// Paths or gitignore patterns (`build/`, `*.log`), relative to the current directory.
+    #[arg(required = true, value_name = "PATTERN")]
+    pub patterns: Vec<String>,
+
+    /// Show what would be added, never change .gitignore.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Run as if started in PATH.
+    #[arg(short = 'C', value_name = "PATH")]
+    pub directory: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -364,5 +381,16 @@ mod tests {
             panic!("not explain");
         };
         assert_eq!(args.scope, Some(Scope::Staged));
+    }
+
+    #[test]
+    fn ignore_subcommand() {
+        let cli = Cli::parse_from(["smith", "ignore", "build/", "*.log", "--dry-run"]);
+        let Some(Command::Ignore(args)) = &cli.command else {
+            panic!("not ignore");
+        };
+        assert_eq!(args.patterns, ["build/", "*.log"]);
+        assert!(args.dry_run);
+        assert!(Cli::try_parse_from(["smith", "ignore"]).is_err());
     }
 }

@@ -9,6 +9,7 @@ pub mod error;
 pub mod explain;
 pub mod git;
 pub mod hook;
+pub mod ignore;
 pub mod message;
 pub mod pr;
 pub mod process;

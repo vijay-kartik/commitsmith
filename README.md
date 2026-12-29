@@ -120,6 +120,7 @@ smith --yes       # commit the first draft without asking
 smith -v          # also show the diff, the claude command, timing and cost
 smith explain     # explain in plain words what the uncommitted changes do
 smith pr          # write a pull request title and description for the branch
+smith ignore build/ '*.log'   # add patterns to .gitignore, if something matches them
 smith hook install   # make a plain `git commit` here use a drafted message
 smith --help
 ```
@@ -221,6 +222,37 @@ leftover debug output. `--json` prints `summary`, `points`, `text`, `provider` a
 `--provider`, `--model`, `--hint`, `--scope`, `--no-secret-check`, `-C` and `-v` work as for
 commits, and so do the settings below except `style` and `instructions`. Because it changes
 nothing, it also runs during a merge or rebase.
+
+## Ignoring files
+
+`smith ignore` adds files, directories or patterns to the `.gitignore` at the top of the
+repository, but only when something in the working tree matches them, so a typo doesn't end up
+in the file:
+
+```
+$ smith ignore build/ '*.log'
+✔ Added build/ to .gitignore (matches 12 paths)
+✔ Added *.log to .gitignore (matches 3 paths)
+  1 of them was already ignored by app/.gitignore:2 (debug.log).
+```
+
+- Patterns are gitignore patterns, such as `build/`, `*.log` or `docs/**/*.pdf`. Quote globs so
+  your shell doesn't expand them. git decides what they match, so they work exactly as they
+  would in the file.
+- They are relative to the directory you run in. From `app/`, `build/` is added as `app/build/`.
+  Start a pattern with `/` to anchor it at the top of the repository.
+- If a pattern matches nothing, nothing is added (exit code 3), not even the other patterns.
+- If the line is already in `.gitignore`, or everything it matches is already ignored by
+  another rule (for example `node_modules/x` under `node_modules/`), it isn't added again and
+  smith names the rule. If only some matches are ignored already, the pattern is added and smith
+  says which rule covered the rest. A rule in `.git/info/exclude` or your global excludes file
+  doesn't count, since it only applies on your machine.
+- If a `!pattern` un-ignores something the new line matches, smith says so: the new line comes
+  last, so it wins.
+- Files git already tracks stay tracked. smith lists them with the `git rm -r --cached` command
+  that stops tracking them.
+- `--dry-run` shows what would be added. `-C` works as for the other commands. Negations and
+  comments are refused: edit `.gitignore` by hand for those.
 
 ## Git hook
 
